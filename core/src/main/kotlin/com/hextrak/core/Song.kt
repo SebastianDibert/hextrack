@@ -35,6 +35,8 @@ class Chain {
 class Instrument {
     var name = "--------"
     val p = IntArray(K.NIP)
+    /** Slice start positions in frames (SAMPLE engine, SLICES = MARK), ascending. */
+    var marks = IntArray(0)
 
     init { reset(K.ENG_VA) }
 
@@ -52,11 +54,12 @@ class Instrument {
             for (k in 0 until 6) p[K.DR_P1 + k] = dd[k]
         }
         name = Defs.ENGINE_NAMES[engine]
+        marks = IntArray(0)
     }
-    fun copyFrom(o: Instrument) { o.p.copyInto(p); name = o.name }
+    fun copyFrom(o: Instrument) { o.p.copyInto(p); name = o.name; marks = o.marks.copyOf() }
     fun isDefault(): Boolean {
         val d = Instrument()
-        return d.p.contentEquals(p) && d.name == name
+        return d.p.contentEquals(p) && d.name == name && marks.isEmpty()
     }
 }
 
@@ -69,6 +72,8 @@ class Song {
     val instruments = Array(K.INSTRS) { Instrument() }
     val tracks = Array(K.TRACKS) { IntArray(K.NTP) }
     val globals = IntArray(K.NGP)
+    /** Sample slot -> WAV file name (without extension) in the platform's sample folder. */
+    val samples = arrayOfNulls<String>(K.MAX_SAMPLES)
 
     init { resetMixer() }
 
@@ -88,7 +93,28 @@ class Song {
         chains.forEach { it.clear() }
         phrases.forEach { it.clear() }
         instruments.forEach { it.reset(K.ENG_VA) }
+        samples.fill(null)
         resetMixer()
+    }
+
+    fun freeSampleSlot(): Int = samples.indexOfFirst { it == null }
+    fun chainLen(c: Int): Int {
+        if (c !in 0 until K.CHAINS) return 1
+        var n = 0
+        while (n < K.STEPS && chains[c].phrase[n] >= 0) n++
+        return maxOf(1, n)
+    }
+    fun rowEmpty(r: Int) = (0 until K.TRACKS).all { song[it][r] < 0 }
+    /** Length of a song row in phrases: its longest chain. */
+    fun rowPhrases(r: Int): Int = (0 until K.TRACKS).filter { song[it][r] >= 0 }.maxOfOrNull { chainLen(song[it][r]) } ?: 1
+    /** [start, end) rows of the song block containing row r, or null if r is an empty row. */
+    fun blockOf(r: Int): IntRange? {
+        if (r !in 0 until K.ROWS || rowEmpty(r)) return null
+        var a = r
+        while (a > 0 && !rowEmpty(a - 1)) a--
+        var b = r
+        while (b < K.ROWS && !rowEmpty(b)) b++
+        return a until b
     }
 
     fun chainUsed(c: Int): Boolean {
@@ -144,7 +170,13 @@ class Song {
             sb.append("I ").append(i).append(' ').append(ins.name.replace(' ', '_'))
             for (v in ins.p) sb.append(' ').append(v)
             sb.append('\n')
+            if (ins.marks.isNotEmpty()) {
+                sb.append("M ").append(i)
+                for (m in ins.marks) sb.append(' ').append(m)
+                sb.append('\n')
+            }
         }
+        for (k in 0 until K.MAX_SAMPLES) samples[k]?.let { sb.append("W ").append(k).append(' ').append(it).append('\n') }
         return sb.toString()
     }
 
@@ -179,6 +211,8 @@ class Song {
                         ins.name = tok[2].replace('_', ' ').take(8)
                         for (k in 3 until tok.size) if (k - 3 < K.NIP) ins.p[k - 3] = tok[k].toInt()
                     }
+                    "M" -> instruments[tok[1].toInt()].marks = IntArray(minOf(K.MAX_MARKS, tok.size - 2)) { tok[2 + it].toInt() }
+                    "W" -> samples[tok[1].toInt()] = tok[2]
                 }
             }
         } catch (e: Exception) {

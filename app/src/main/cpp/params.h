@@ -15,11 +15,13 @@ constexpr int NUM_GPARAMS = 32;
 constexpr int NOTE_OFF = 120;
 constexpr int TICKS_PER_STEP = 6;
 constexpr int VOICES_PER_TRACK = 4;
+constexpr int MAX_SAMPLES = 32;
+constexpr int MAX_MARKS = 128;
 
 // ---- Instrument common params
 enum { I_TYPE = 0, I_VOL = 1, I_TRANSP = 2, I_FINE = 3, I_LENGTH = 4, I_E0 = 8 };
 
-enum { ENG_FM = 0, ENG_ACID, ENG_DRUM, ENG_VA, ENG_WAVE, ENG_PLUCK, ENG_CHIP, NUM_ENGINES };
+enum { ENG_FM = 0, ENG_ACID, ENG_DRUM, ENG_VA, ENG_WAVE, ENG_PLUCK, ENG_CHIP, ENG_SAMPLE, NUM_ENGINES };
 
 // FM4: op k params at FM_OP0 + k*6 + {0 ratio, 1 level, 2 attack, 3 decay, 4 sustain, 5 release}
 enum { FM_ALGO = I_E0, FM_FDBK, FM_VELS, FM_OP0 };
@@ -38,6 +40,9 @@ enum { WT_TABLE = I_E0, WT_POS, WT_ENVAMT, WT_ENVDEC, WT_LFORATE, WT_LFOAMT, WT_
 enum { PL_DECAY = I_E0, PL_DAMP, PL_EXCITE, PL_POS, PL_BODY, PL_REL };
 // CHIP
 enum { CH_WAVE = I_E0, CH_AA, CH_AD, CH_AS, CH_AR, CH_SWEEP, CH_VIBD, CH_VIBS };
+// SAMPLE: SM_MODE 0 oneshot / 1 gate / 2 loop. SM_SLICES 0 off (note = pitch), 1 markers, 2..7 = 2,4,8,16,32,64 equal slices
+// In slice modes the note picks the slice: C-4 = slice 0, C#4 = slice 1 ...
+enum { SM_SLOT = I_E0, SM_MODE, SM_SLICES, SM_START, SM_END, SM_TUNE, SM_REV, SM_AA, SM_AR, SM_CUT, SM_RES };
 
 // ---- Track params
 enum {
@@ -56,7 +61,7 @@ enum {
 
 // ---- Phrase FX commands
 enum { FX_NONE = 0, FX_ARP, FX_SLD, FX_ACC, FX_PUP, FX_PDN, FX_VIB, FX_RTG, FX_KIL, FX_DLY, FX_CHA, FX_CUT, FX_RES,
-       FX_PAN, FX_TMP, FX_DSN, FX_RSN, FX_TIM, FX_VSL, FX_HOP, NUM_FX };
+       FX_PAN, FX_TMP, FX_DSN, FX_RSN, FX_TIM, FX_VSL, FX_HOP, FX_OFS, FX_RVS, NUM_FX };
 
 // ---- Insert effect types
 enum { INS_OFF = 0, INS_DRIVE, INS_CRUSH, INS_CHORUS, INS_PHASER, INS_FLANGER, INS_FILTER, INS_TREMOLO, INS_RING, NUM_INS };

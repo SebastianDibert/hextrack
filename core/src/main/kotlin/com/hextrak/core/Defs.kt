@@ -18,7 +18,7 @@ object K {
     const val I_TYPE = 0; const val I_VOL = 1; const val I_TRANSP = 2; const val I_FINE = 3; const val I_LENGTH = 4; const val I_E0 = 8
 
     const val ENG_FM = 0; const val ENG_ACID = 1; const val ENG_DRUM = 2; const val ENG_VA = 3
-    const val ENG_WAVE = 4; const val ENG_PLUCK = 5; const val ENG_CHIP = 6; const val NUM_ENGINES = 7
+    const val ENG_WAVE = 4; const val ENG_PLUCK = 5; const val ENG_CHIP = 6; const val ENG_SAMPLE = 7; const val NUM_ENGINES = 8
 
     // FM
     const val FM_ALGO = I_E0; const val FM_FDBK = I_E0 + 1; const val FM_VELS = I_E0 + 2; const val FM_OP0 = I_E0 + 3
@@ -47,6 +47,13 @@ object K {
     // CHIP
     const val CH_WAVE = I_E0; const val CH_AA = I_E0 + 1; const val CH_AD = I_E0 + 2; const val CH_AS = I_E0 + 3
     const val CH_AR = I_E0 + 4; const val CH_SWEEP = I_E0 + 5; const val CH_VIBD = I_E0 + 6; const val CH_VIBS = I_E0 + 7
+    // SAMPLE
+    const val SM_SLOT = I_E0; const val SM_MODE = I_E0 + 1; const val SM_SLICES = I_E0 + 2; const val SM_START = I_E0 + 3
+    const val SM_END = I_E0 + 4; const val SM_TUNE = I_E0 + 5; const val SM_REV = I_E0 + 6; const val SM_AA = I_E0 + 7
+    const val SM_AR = I_E0 + 8; const val SM_CUT = I_E0 + 9; const val SM_RES = I_E0 + 10
+    const val MAX_SAMPLES = 32
+    const val MAX_MARKS = 128
+    const val SLICE_ROOT = 48 // C-4 plays slice 0
 
     // track params
     const val T_VOL = 0; const val T_PAN = 1; const val T_MUTE = 2; const val T_SOLO = 3; const val T_INS_TYPE = 4
@@ -68,7 +75,7 @@ object K {
     const val FX_NONE = 0; const val FX_ARP = 1; const val FX_SLD = 2; const val FX_ACC = 3; const val FX_PUP = 4; const val FX_PDN = 5
     const val FX_VIB = 6; const val FX_RTG = 7; const val FX_KIL = 8; const val FX_DLY = 9; const val FX_CHA = 10; const val FX_CUT = 11
     const val FX_RES = 12; const val FX_PAN = 13; const val FX_TMP = 14; const val FX_DSN = 15; const val FX_RSN = 16; const val FX_TIM = 17
-    const val FX_VSL = 18; const val FX_HOP = 19; const val NUM_FX = 20
+    const val FX_VSL = 18; const val FX_HOP = 19; const val FX_OFS = 20; const val FX_RVS = 21; const val NUM_FX = 22
 
     const val PLAY_SONG = 0; const val PLAY_CHAIN = 1; const val PLAY_PHRASE = 2
 
@@ -107,7 +114,7 @@ class P(
 class Group(val name: String, val params: List<P>)
 
 object Defs {
-    val ENGINE_NAMES = arrayOf("FM4", "ACID", "DRUM", "VA", "WAVE", "PLUCK", "CHIP")
+    val ENGINE_NAMES = arrayOf("FM4", "ACID", "DRUM", "VA", "WAVE", "PLUCK", "CHIP", "SAMPLE")
     val ENGINE_DESC = arrayOf(
         "4-operator FM synth, 8 algorithms",
         "303-style mono bass: ladder filter, accent, slide",
@@ -116,6 +123,7 @@ object Defs {
         "Wavetable synth: 8 morphing tables",
         "Karplus-Strong plucked string",
         "Chiptune pulse / wave / noise voice",
+        "Sampler: bounced audio, slices, chops",
     )
 
     val NOTE_NAMES = arrayOf("C-", "C#", "D-", "D#", "E-", "F-", "F#", "G-", "G#", "A-", "A#", "B-")
@@ -126,7 +134,7 @@ object Defs {
     }
 
     val FX_NAMES = arrayOf("---", "ARP", "SLD", "ACC", "PUP", "PDN", "VIB", "RTG", "KIL", "DLY", "CHA", "CUT", "RES",
-        "PAN", "TMP", "DSN", "RSN", "TIM", "VSL", "HOP")
+        "PAN", "TMP", "DSN", "RSN", "TIM", "VSL", "HOP", "OFS", "RVS")
     val FX_HELP = arrayOf(
         "No effect",
         "ARP xy: arpeggio cycles note, +x, +y semitones",
@@ -148,6 +156,8 @@ object Defs {
         "TIM xx: timbre macro (80 = neutral)",
         "VSL xy: volume slide up x / down y per tick",
         "HOP xx: jump to phrase step xx after this step",
+        "OFS xx: SAMPLE start offset into slice (80 = half)",
+        "RVS xx: SAMPLE plays reversed (01) for this note",
     )
 
     // ---------------------------------------------------------------- instrument params
@@ -242,6 +252,8 @@ object Defs {
     val CHIP_WAVES = arrayOf("P12", "P25", "P50", "P75", "TRI", "SAW", "NOISE", "METAL")
     val WAVE_2 = arrayOf("SAW", "SQR")
     val UNISON = arrayOf("1", "2", "3", "4")
+    val SM_MODES = arrayOf("ONESHOT", "GATE", "LOOP")
+    val SM_SLICES = arrayOf("OFF", "MARK", "2", "4", "8", "16", "32", "64")
 
     fun engineGroups(engine: Int, model: Int = 0): List<Group> = when (engine) {
         K.ENG_FM -> listOf(
@@ -323,6 +335,23 @@ object Defs {
             P(K.PL_BODY, "BODY", 0, 255, 0x30, help = "Body resonance"),
             P(K.PL_REL, "RELEAS", 0, 255, 0x40, help = "Damping after note off"),
         )))
+        K.ENG_SAMPLE -> listOf(
+            Group("SAMPLE", listOf(
+                P(K.SM_SLOT, "SLOT", 0, K.MAX_SAMPLES - 1, 0, help = "Sample slot (bounces land in free slots)"),
+                P(K.SM_MODE, "MODE", 0, 2, 0, Fmt.ENUM, SM_MODES, "ONESHOT plays to the end (cut by next note), GATE stops at note off, LOOP repeats"),
+                P(K.SM_SLICES, "SLICES", 0, 7, 0, Fmt.ENUM, SM_SLICES, "OFF: note = pitch. MARK/2..64: note picks slice, C-4 = slice 0"),
+                P(K.SM_START, "START", 0, 255, 0, help = "Start point (SLICES OFF)"),
+                P(K.SM_END, "END", 0, 255, 0xFF, help = "End point (SLICES OFF)"),
+                P(K.SM_TUNE, "TUNE", -24, 24, 0, Fmt.SIGNED, help = "Pitch in semitones (all modes)"),
+                P(K.SM_REV, "REVERSE", 0, 1, 0, Fmt.ENUM, ONOFF, "Play backwards"),
+            )),
+            Group("AMP/FILTER", listOf(
+                P(K.SM_AA, "ATTACK", 0, 255, 0, help = "Fade-in time (00 = instant)"),
+                P(K.SM_AR, "RELEAS", 0, 255, 0, help = "Fade-out at note off / slice end (00 = declick only)"),
+                P(K.SM_CUT, "CUTOFF", 0, 255, 0xFF, help = "Lowpass cutoff (FF = off)"),
+                P(K.SM_RES, "RESO", 0, 255, 0x20, help = "Filter resonance"),
+            )),
+        )
         else -> listOf(
             Group("CHIP", listOf(
                 P(K.CH_WAVE, "WAVE", 0, 7, 2, Fmt.ENUM, CHIP_WAVES, "Pulse duty / waveform / noise"),

@@ -1,5 +1,6 @@
 #include "voice.h"
 #include "wavetable.h"
+#include "samples.h"
 
 namespace ht {
 
@@ -56,6 +57,9 @@ void Voice::noteOn(const int* ip, float n, float v, bool acc, float fromNote, fl
             sweepAcc = 0;
             lfoPh = 0;
             break;
+        case ENG_SAMPLE:
+            sampleOn(ip);
+            break;
         default:
             active = false;
             break;
@@ -85,6 +89,11 @@ void Voice::noteOff() {
         case ENG_ACID:
         case ENG_WAVE:
         case ENG_CHIP: env[0].off(); break;
+        case ENG_SAMPLE:
+            // one-shots are cut quickly by the next note / OFF (tracker style), gate+loop use RELEASE
+            if (smpMode == 0) smpChoke = true;
+            env[0].off();
+            break;
         default: break; // drums are one-shots, pluck uses gate for damping
     }
 }
@@ -116,6 +125,7 @@ void Voice::render(const int* ip, float* L, float* R, int n, const VoiceCtx& c) 
         case ENG_WAVE: renderWT(ip, L, R, n, c, gain); break;
         case ENG_PLUCK: renderPluck(ip, L, R, n, c, gain); break;
         case ENG_CHIP: renderChip(ip, L, R, n, c, gain); break;
+        case ENG_SAMPLE: renderSample(ip, L, R, n, c, gain); break;
         default: active = false; break;
     }
 }
@@ -646,6 +656,103 @@ void Voice::renderChip(const int* ip, float* L, float* R, int n, const VoiceCtx&
         R[i] += s;
     }
     if (env[0].idle()) active = false;
+}
+
+// ------------------------------------------------------------------ SAMPLE
+void Voice::sampleOn(const int* ip) {
+    smpSlot = std::max(0, std::min(MAX_SAMPLES - 1, ip[SM_SLOT]));
+    smpMode = std::max(0, std::min(2, ip[SM_MODE]));
+    const Sample& S = gBank.s[smpSlot];
+    int ofs = fxOfs;
+    bool rv = fxRev;
+    fxOfs = -1; fxRev = false;
+    if (S.frames < 2) { active = false; return; }
+    int len = S.frames, st = 0, en = len;
+    int mode = ip[SM_SLICES];
+    int idx = (int)lrintf(note) - 48;
+    if (mode <= 0) {
+        st = (int)((int64_t)len * ip[SM_START] / 255);
+        en = (int)((int64_t)len * ip[SM_END] / 255);
+    } else if (mode == 1) {
+        int ii = std::max(0, std::min(NUM_INSTR - 1, instr));
+        int cnt = std::min(gBank.markCount[ii], MAX_MARKS);
+        if (cnt <= 0) { if (idx != 0) { active = false; return; } }
+        else {
+            if (idx < 0 || idx >= cnt) { active = false; return; }
+            st = gBank.marks[ii][idx];
+            en = idx + 1 < cnt ? gBank.marks[ii][idx + 1] : len;
+        }
+    } else {
+        int N = 1 << std::min(6, mode - 1);
+        if (idx < 0 || idx >= N) { active = false; return; }
+        st = (int)((int64_t)len * idx / N);
+        en = (int)((int64_t)len * (idx + 1) / N);
+    }
+    st = std::max(0, std::min(len - 1, st));
+    en = std::max(st + 1, std::min(len, en));
+    smpRev = (ip[SM_REV] != 0) != rv;
+    if (ofs > 0) {
+        int d = (int)((int64_t)(en - st) * ofs / 256);
+        if (smpRev) en = std::max(st + 1, en - d); else st = std::min(en - 1, st + d);
+    }
+    smpStart = st; smpEnd = en;
+    smpPos = smpRev ? en - 1 : st;
+    smpChoke = false;
+    env[0].v = 0.f;
+    env[0].on();
+    svf[0].reset(); svf[1].reset();
+}
+
+static inline float hermite(float xm1, float x0, float x1, float x2, float t) {
+    float c = (x1 - xm1) * 0.5f;
+    float v = x0 - x1;
+    float w = c + v;
+    float a = w + v + (x2 - x0) * 0.5f;
+    float bn = w + a;
+    return (((a * t) - bn) * t + c) * t + x0;
+}
+
+void Voice::renderSample(const int* ip, float* L, float* R, int n, const VoiceCtx& c, float gain) {
+    const Sample& S = gBank.s[smpSlot];
+    if (S.frames < 2 || smpEnd > S.frames) { active = false; return; }
+    float semis = (ip[SM_SLICES] <= 0 ? note - 48.f : 0.f) + ip[SM_TUNE] + c.pitchMod + ip[I_FINE] * 0.01f;
+    double rate = (double)S.sr / c.sr * exp2((double)semis / 12.0);
+    float att = ip[SM_AA] > 0 ? envTime(ip[SM_AA]) : 0.f;
+    float rel = smpChoke ? 0.003f : (ip[SM_AR] > 0 ? envTime(ip[SM_AR]) : 0.0015f);
+    env[0].set(att, 0.f, 1.f, rel, c.sr);
+    double relFrames = (smpMode == 0 && ip[SM_AR] > 0) ? envTime(ip[SM_AR]) * c.sr : 0.0;
+    bool loop = smpMode == 2 && gate;
+    int cut = c.cutOv >= 0 ? c.cutOv : ip[SM_CUT];
+    int res = c.resOv >= 0 ? c.resOv : ip[SM_RES];
+    bool filt = cut < 255;
+    if (filt) { svf[0].set(cutoffHz(cut), res / 255.f, c.sr); svf[1].set(cutoffHz(cut), res / 255.f, c.sr); }
+    float g = gain / (lvlCurve(0xC0) * 1.7f); // unity at volume C0, full velocity
+    const float* d = S.data.data();
+    const int last = S.frames - 1;
+    const double span = (double)(smpEnd - smpStart);
+    for (int i = 0; i < n; i++) {
+        if (!smpRev) {
+            if (smpPos >= smpEnd) { if (loop) smpPos -= span; else { active = false; return; } }
+        } else if (smpPos < smpStart) { if (loop) smpPos += span; else { active = false; return; } }
+        if (relFrames > 0.0 && env[0].st != ADSR::REL) {
+            double remain = smpRev ? smpPos - smpStart : smpEnd - smpPos;
+            if (remain / rate <= relFrames) env[0].off();
+        }
+        int i0 = (int)smpPos;
+        float t = (float)(smpPos - i0);
+        int a = i0 - 1 < 0 ? 0 : i0 - 1;
+        int b = i0 > last ? last : i0;
+        int c1 = i0 + 1 > last ? last : i0 + 1;
+        int c2 = i0 + 2 > last ? last : i0 + 2;
+        float l = hermite(d[a * 2], d[b * 2], d[c1 * 2], d[c2 * 2], t);
+        float r = hermite(d[a * 2 + 1], d[b * 2 + 1], d[c1 * 2 + 1], d[c2 * 2 + 1], t);
+        float e = env[0].next();
+        if (env[0].idle()) { active = false; return; }
+        if (filt) { l = svf[0].lp(l); r = svf[1].lp(r); }
+        L[i] += l * e * g;
+        R[i] += r * e * g;
+        smpPos += smpRev ? -rate : rate;
+    }
 }
 
 } // namespace ht

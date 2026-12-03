@@ -263,6 +263,7 @@ void Engine::trigger(int t, const PhraseStep& st, bool slide, bool acc, int slid
         int v = allocVoice(t);
         Voice& V = T.voices[v];
         V.instr = ins;
+        V.fxOfs = T.ofs; V.fxRev = T.rvs;
         V.noteOn(ip, (float)n, vel, acc, (float)T.lastNote, sr);
         V.lastPm = 0;
         T.curVoice = v;
@@ -283,7 +284,7 @@ void Engine::startStep(int t) {
     PhraseStep st;
     if (T.phrase >= 0 && T.phrase < NUM_PHRASES) st = phrases[T.phrase].s[T.phraseStep];
     T.arpOn = false; T.arpOffset = 0; T.slidePerTick = 0; T.vibDepth = 0; T.retrig = 0;
-    T.killAt = -1; T.delayAt = -1; T.hasPending = false; T.velSlide = 0;
+    T.killAt = -1; T.delayAt = -1; T.hasPending = false; T.velSlide = 0; T.ofs = -1; T.rvs = false;
     if (st.inst >= 0 && st.inst != T.instr) { T.cutOv = T.resOv = -1; T.timbre = 0; }
     bool slide = false, acc = false, skip = false;
     int slideV = 0;
@@ -309,6 +310,8 @@ void Engine::startStep(int t) {
             case FX_TMP: if (v >= 20) tempo = (float)v; break;
             case FX_VSL: T.velSlide = ((v >> 4) - (v & 15)) * 0.01f; break;
             case FX_HOP: T.hopTo = v; break;
+            case FX_OFS: T.ofs = v; break;
+            case FX_RVS: T.rvs = v != 0; break;
             default: break;
         }
     }
@@ -339,6 +342,7 @@ void Engine::tickFx(int t) {
         int v = allocVoice(t);
         Voice& V = T.voices[v];
         V.instr = T.instr;
+        V.fxOfs = T.ofs; V.fxRev = T.rvs;
         V.noteOn(ip, (float)T.lastNote, T.vel, false, -1.f, sr);
         V.lastPm = 0;
         T.curVoice = v;
@@ -380,7 +384,13 @@ void Engine::doTick() {
 void Engine::resetDsp() {
     for (int t = 0; t < NUM_TRACKS; t++) {
         TrackState& T = tracks[t];
-        for (auto& v : T.voices) v.kill();
+        // full voice reset (oscillator phases, filters, noise seeds) so renders and bounces are repeatable
+        for (int v = 0; v < VOICES_PER_TRACK; v++) {
+            T.voices[v] = Voice();
+            T.voices[v].pbuf = pluckMem[t][v];
+            T.voices[v].rng.seed(0x1234567u + t * 7919u + v * 104729u);
+        }
+        T.curVoice = -1; T.lastNote = -1; T.instr = 0;
         T.ins.reset();
         T.eq.lo.reset(); T.eq.mid.reset(); T.eq.hi.reset();
         T.comp.env = 0; T.duck = Ducker();
@@ -389,9 +399,31 @@ void Engine::resetDsp() {
     }
     delay.clear();
     reverb.clear();
+    rng.seed(0x9E3779B9u);
     masterComp.env = 0;
     masterLim = Limiter();
     masterEq.lo.reset(); masterEq.hi.reset(); masterEq.mid.reset();
+}
+
+void Engine::renderTrackVoices(int t, int n) {
+    TrackState& T = tracks[t];
+    memset(T.bufL, 0, sizeof(float) * n);
+    memset(T.bufR, 0, sizeof(float) * n);
+    VoiceCtx ctx;
+    ctx.sr = sr; ctx.timbre = T.timbre; ctx.cutOv = T.cutOv; ctx.resOv = T.resOv;
+    float vib = T.vibDepth > 0.f ? sinCycle(T.vibPh) * T.vibDepth : 0.f;
+    T.vibPh += T.vibRate * n / sr;
+    T.vibPh -= floorf(T.vibPh);
+    float pm = T.arpOffset + T.pitchSlide + vib;
+    for (int v = 0; v < VOICES_PER_TRACK; v++) {
+        Voice& V = T.voices[v];
+        if (!V.active) continue;
+        if (v == T.curVoice) { ctx.pitchMod = pm; V.lastPm = pm; }
+        else ctx.pitchMod = V.lastPm;
+        int ins = std::max(0, std::min(NUM_INSTR - 1, V.instr));
+        V.render(iparams[ins], T.bufL, T.bufR, n, ctx);
+    }
+    for (int i = 0; i < n; i++) T.key[i] = 0.5f * (T.bufL[i] + T.bufR[i]);
 }
 
 void Engine::processBlock(float* out, int n) {
@@ -400,26 +432,14 @@ void Engine::processBlock(float* out, int n) {
     float pkDecay = expf(-(float)n / (0.25f * sr));
 
     // 1) voices -> raw track buffers (also the sidechain keys)
-    for (int t = 0; t < NUM_TRACKS; t++) {
-        TrackState& T = tracks[t];
-        memset(T.bufL, 0, sizeof(float) * n);
-        memset(T.bufR, 0, sizeof(float) * n);
-        VoiceCtx ctx;
-        ctx.sr = sr; ctx.timbre = T.timbre; ctx.cutOv = T.cutOv; ctx.resOv = T.resOv;
-        float vib = T.vibDepth > 0.f ? sinCycle(T.vibPh) * T.vibDepth : 0.f;
-        T.vibPh += T.vibRate * n / sr;
-        T.vibPh -= floorf(T.vibPh);
-        float pm = T.arpOffset + T.pitchSlide + vib;
-        for (int v = 0; v < VOICES_PER_TRACK; v++) {
-            Voice& V = T.voices[v];
-            if (!V.active) continue;
-            if (v == T.curVoice) { ctx.pitchMod = pm; V.lastPm = pm; }
-            else ctx.pitchMod = V.lastPm;
-            int ins = std::max(0, std::min(NUM_INSTR - 1, V.instr));
-            V.render(iparams[ins], T.bufL, T.bufR, n, ctx);
-        }
-        for (int i = 0; i < n; i++) T.key[i] = 0.5f * (T.bufL[i] + T.bufR[i]);
+    if (captureTrack >= 0) { // bounce: only the captured track's instruments matter
+        renderTrackVoices(captureTrack, n);
+        const TrackState& T = tracks[captureTrack];
+        for (int i = 0; i < n; i++) { capture.push_back(T.bufL[i]); capture.push_back(T.bufR[i]); }
+        memset(out, 0, sizeof(float) * n * 2);
+        return;
     }
+    for (int t = 0; t < NUM_TRACKS; t++) renderTrackVoices(t, n);
 
     memset(mixL, 0, sizeof(float) * n); memset(mixR, 0, sizeof(float) * n);
     memset(dlyInL, 0, sizeof(float) * n); memset(dlyInR, 0, sizeof(float) * n);
@@ -590,6 +610,30 @@ void Engine::render(float* out, int frames) {
 static void writeLE32(FILE* f, uint32_t v) { uint8_t b[4] = {(uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24)}; fwrite(b, 1, 4, f); }
 static void writeLE16(FILE* f, uint16_t v) { uint8_t b[2] = {(uint8_t)v, (uint8_t)(v >> 8)}; fwrite(b, 1, 2, f); }
 
+void Engine::renderChunked(float* out, int frames) {
+    int done = 0;
+    while (done < frames) {
+        if (playing) {
+            int guard = 0;
+            while (samplesToTick <= 0.0 && playing && guard++ < 64) {
+                bool mark = captureTrack >= 0 && tick == 0 && (stepCount % STEPS) == 0;
+                doTick();
+                if (captureTrack >= 0) {
+                    long at = (long)(capture.size() / 2);
+                    if (!playing && captureEnd < 0) captureEnd = at;
+                    if (mark && playing && bMarks && bMarkN < bMarkMax) bMarks[bMarkN++] = (int)at;
+                }
+                samplesToTick += tickLen();
+            }
+        }
+        int n = std::min(frames - done, MAX_BLOCK);
+        if (playing) { int until = (int)ceil(samplesToTick); if (until < n) n = std::max(1, until); }
+        processBlock(out + done * 2, n);
+        if (playing) samplesToTick -= n;
+        done += n;
+    }
+}
+
 int Engine::renderWav(const char* path, int maxSeconds) {
     std::lock_guard<std::mutex> lk(renderMutex);
     enableFTZ();
@@ -612,18 +656,7 @@ int Engine::renderWav(const char* path, int maxSeconds) {
     for (int t = 0; t < NUM_TRACKS; t++) anyActive |= tracks[t].active;
     if (!anyActive) tail = (long)(0.1f * sr);
     while (total < maxFrames) {
-        int done = 0;
-        while (done < CH) {
-            if (playing) {
-                int guard = 0;
-                while (samplesToTick <= 0.0 && playing && guard++ < 64) { doTick(); samplesToTick += tickLen(); }
-            }
-            int n = std::min(CH - done, MAX_BLOCK);
-            if (playing) { int until = (int)ceil(samplesToTick); if (until < n) n = std::max(1, until); }
-            processBlock(buf + done * 2, n);
-            if (playing) samplesToTick -= n;
-            done += n;
-        }
+        renderChunked(buf, CH);
         for (int i = 0; i < CH * 2; i++) {
             float x = clampf(buf[i], -1.f, 1.f);
             pcm[i] = (int16_t)lrintf(x * 32767.f);
@@ -641,6 +674,102 @@ int Engine::renderWav(const char* path, int maxSeconds) {
     resetDsp();
     offline = false;
     return (int)(total / srate);
+}
+
+// ------------------------------------------------------------------ sample bank
+int Engine::bounceTrack(int track, int startRow, int slot, bool wrapTail, const char* wavPath, int* marks, int maxMarks, int* markCount) {
+    if (track < 0 || track >= NUM_TRACKS || slot < 0 || slot >= MAX_SAMPLES) return -1;
+    std::lock_guard<std::mutex> lk(renderMutex);
+    enableFTZ();
+    offline = true;
+    stopPlay();
+    resetDsp();
+    capture.clear();
+    capture.reserve((size_t)(sr * 30) * 2);
+    startPlay(PLAY_SONG, 0, 0, startRow);
+    captureTrack = track;
+    captureEnd = -1;
+    bMarks = marks; bMarkMax = maxMarks; bMarkN = 0;
+    const long maxFrames = (long)(sr * 60 * 15); // 15 minutes
+    const int CH = 512;                           // same chunking as renderWav, so renders are comparable
+    static float buf[CH * 2];
+    while (captureEnd < 0 && (long)(capture.size() / 2) < maxFrames) renderChunked(buf, CH);
+    if (captureEnd < 0) captureEnd = (long)(capture.size() / 2);
+    size_t mainFrames = (size_t)captureEnd;
+    // tail: the voices released at the loop point ring out; fold that onto the start so the loop is seamless
+    if (wrapTail) {
+        long tailMax = (long)(sr * 4);
+        while ((long)(capture.size() / 2) - captureEnd < tailMax) {
+            bool any = false;
+            for (auto& v : tracks[track].voices) any |= v.active;
+            if (!any) break;
+            renderChunked(buf, CH);
+        }
+        for (size_t i = mainFrames * 2, j = 0; i < capture.size() && j < mainFrames * 2; i++, j++) capture[j] += capture[i];
+    }
+    capture.resize(mainFrames * 2);
+    int nm = bMarkN;
+    bMarks = nullptr;
+    captureTrack = -1;
+    int frames = (int)mainFrames;
+    if (frames > 0) {
+        Sample& S = gBank.s[slot];
+        S.data.swap(capture);
+        S.frames = frames;
+        S.sr = (int)sr;
+        if (wavPath && wavPath[0]) saveWav(wavPath, S);
+    }
+    capture.clear();
+    capture.shrink_to_fit();
+    stopPlay();
+    resetDsp();
+    offline = false;
+    *markCount = nm;
+    return frames > 0 ? frames : -1;
+}
+
+int Engine::loadSample(int slot, const char* path) {
+    if (slot < 0 || slot >= MAX_SAMPLES) return -1;
+    Sample tmp;
+    if (!loadWav(path, tmp)) return -1;
+    std::lock_guard<std::mutex> lk(renderMutex);
+    gBank.s[slot].data.swap(tmp.data);
+    gBank.s[slot].frames = tmp.frames;
+    gBank.s[slot].sr = tmp.sr;
+    return tmp.frames;
+}
+
+bool Engine::saveSample(int slot, const char* path) {
+    if (slot < 0 || slot >= MAX_SAMPLES) return false;
+    std::lock_guard<std::mutex> lk(renderMutex);
+    return gBank.s[slot].frames > 0 && saveWav(path, gBank.s[slot]);
+}
+
+void Engine::freeSample(int slot) {
+    if (slot < 0 || slot >= MAX_SAMPLES) return;
+    std::vector<float> old;
+    {
+        std::lock_guard<std::mutex> lk(renderMutex);
+        old.swap(gBank.s[slot].data);
+        gBank.s[slot].frames = 0;
+    }
+}
+
+bool Engine::normalize(int slot) {
+    if (slot < 0 || slot >= MAX_SAMPLES) return false;
+    std::lock_guard<std::mutex> lk(renderMutex);
+    if (gBank.s[slot].frames <= 0) return false;
+    normalizeSample(gBank.s[slot]);
+    return true;
+}
+
+void Engine::setMarks(int instr, const int* m, int count) {
+    if (instr < 0 || instr >= NUM_INSTR) return;
+    // lock-free on purpose: voices only read markers at note-on, and this must not stall the UI during a bounce
+    count = std::max(0, std::min(MAX_MARKS, count));
+    gBank.markCount[instr] = 0;
+    for (int i = 0; i < count; i++) gBank.marks[instr][i] = m[i];
+    gBank.markCount[instr] = count;
 }
 
 } // namespace ht

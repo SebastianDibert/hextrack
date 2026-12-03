@@ -73,6 +73,12 @@ struct Voice {
     // CHIP
     uint32_t lfsr = 0x7fff;
     float noiseCnt = 0, sweepAcc = 0, noiseOut = 1;
+    // SAMPLE
+    double smpPos = 0;
+    int smpStart = 0, smpEnd = 0, smpSlot = 0, smpMode = 0;
+    bool smpRev = false, smpChoke = false;
+    int fxOfs = -1;      // OFS command (set by the sequencer right before noteOn)
+    bool fxRev = false;  // RVS command
 
     void noteOn(const int* ip, float note, float vel, bool accent, float fromNote, float sr);
     void slideTo(float note, float timeSec, bool accent, float sr);
@@ -91,6 +97,8 @@ private:
     void renderWT(const int* ip, float* L, float* R, int n, const VoiceCtx& c, float gain);
     void renderPluck(const int* ip, float* L, float* R, int n, const VoiceCtx& c, float gain);
     void renderChip(const int* ip, float* L, float* R, int n, const VoiceCtx& c, float gain);
+    void sampleOn(const int* ip);
+    void renderSample(const int* ip, float* L, float* R, int n, const VoiceCtx& c, float gain);
 };
 
 } // namespace ht

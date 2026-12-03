@@ -76,4 +76,17 @@ class AndroidPlatform(private val act: Activity) : Platform {
     }
 
     override fun exit() { act.finishAndRemoveTask() }
+
+    private val sampleDir: File by lazy {
+        val base = act.getExternalFilesDir(null) ?: act.filesDir
+        File(base, "samples").apply { mkdirs() }
+    }
+
+    override fun samplePath(name: String): String = File(sampleDir, clean(name) + ".wav").absolutePath
+
+    override fun background(work: () -> Unit, done: () -> Unit) {
+        Thread {
+            try { work() } finally { act.runOnUiThread { done() } }
+        }.apply { setName("hextrak-work") }.start()
+    }
 }

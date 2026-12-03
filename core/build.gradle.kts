@@ -20,6 +20,7 @@ dependencies {
 tasks.test {
     useJUnitPlatform()
     systemProperty("hextrak.out", rootProject.layout.buildDirectory.dir("host").get().asFile.absolutePath)
+    System.getProperty("bt")?.let { systemProperty("bt", it) }
     systemProperty("hextrak.native", rootProject.layout.buildDirectory.file("host/libhextrak_host.so").get().asFile.absolutePath)
     inputs.files(fileTree("${rootDir}/app/src/main/cpp"))
     testLogging { events("passed", "failed"); showStandardStreams = true }

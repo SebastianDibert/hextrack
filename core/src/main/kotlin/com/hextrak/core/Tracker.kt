@@ -9,7 +9,7 @@ enum class Btn { UP, DOWN, LEFT, RIGHT, A, B, X, Y, L1, R1, L2, R2, START, SELEC
 enum class Kind(val min: Int, val max: Int, val empty: Int, val nullable: Boolean, val fine: Int, val coarse: Int) {
     CHAIN(0, K.CHAINS - 1, -1, true, 1, 16),
     PHRASE(0, K.PHRASES - 1, -1, true, 1, 16),
-    TRANSP(-48, 48, 0, false, 1, 12),
+    TRANSP(-96, 96, 0, false, 1, 12),
     NOTE(0, K.MAX_NOTE, -1, true, 1, 12),
     INSTR(0, K.INSTRS - 1, -1, true, 1, 16),
     VOL(0, 255, -1, true, 1, 16),
@@ -40,6 +40,8 @@ class Tracker(val audio: AudioBackend, val platform: Platform) {
     val sidechainScreen = SidechainScreen(this)
     val helpScreen = HelpScreen(this)
     val filesScreen = FilesScreen(this)
+    val sampleScreen = SampleScreen(this)
+    private val overlays get() = listOf(helpScreen, filesScreen, sampleScreen)
 
     val middle: List<Screen> = listOf(songScreen, chainScreen, phraseScreen, instrScreen, trackScreen)
     val bottom: List<Screen> = listOf(mixerScreen, effectsScreen, sidechainScreen)
@@ -120,7 +122,11 @@ class Tracker(val audio: AudioBackend, val platform: Platform) {
         val ph = song.phrases[p]
         audio.setPhraseStep(p, s, ph.note[s], ph.inst[s], ph.vol[s], ph.fx[0][s], ph.fxv[0][s], ph.fx[1][s], ph.fxv[1][s], ph.fx[2][s], ph.fxv[2][s])
     }
-    fun pushInstr(i: Int) { val ins = song.instruments[i]; for (k in 0 until K.NIP) audio.setInstrParam(i, k, ins.p[k]) }
+    fun pushInstr(i: Int) {
+        val ins = song.instruments[i]
+        for (k in 0 until K.NIP) audio.setInstrParam(i, k, ins.p[k])
+        audio.setMarks(i, ins.marks)
+    }
     fun pushTrack(t: Int) { for (k in 0 until K.NTP) audio.setTrackParam(t, k, song.tracks[t][k]) }
     fun pushGlobals() { for (k in 0 until K.NGP) audio.setGlobalParam(k, song.globals[k]) }
     fun pushAll() {
@@ -132,8 +138,149 @@ class Tracker(val audio: AudioBackend, val platform: Platform) {
         pushGlobals()
     }
 
+    // ================================================================== samples / bounce
+    var bouncing = false
+        private set
+    private class BounceUndo(val track: Int, val cells: Map<Int, Int>)
+    private var bounceUndo: BounceUndo? = null
+    fun canUndoBounce(t: Int) = bounceUndo?.track == t
+
+    private fun freeAllSamples() { for (k in 0 until K.MAX_SAMPLES) audio.freeSample(k) }
+
+    private fun loadSamples() {
+        val missing = ArrayList<String>()
+        for (k in 0 until K.MAX_SAMPLES) {
+            val n = song.samples[k] ?: continue
+            if (audio.loadSample(k, platform.samplePath(n)) <= 0) missing += n
+        }
+        if (missing.isNotEmpty()) flash("MISSING SAMPLE ${missing[0]}", 4000)
+    }
+
+    /**
+     * Bounce in place: render track t's instruments over the song block at the cursor into a sample,
+     * slice it at every phrase, and rewrite the track's chains to play those slices.
+     */
+    fun bounceInPlace(t: Int) {
+        if (bouncing) return
+        val block = song.blockOf(songRow) ?: run { flash("PUT SONG CURSOR IN A SONG BLOCK"); return }
+        val rows = block.filter { song.song[t][it] >= 0 }
+        if (rows.isEmpty()) { flash("TRACK ${t + 1} HAS NO CHAINS HERE"); return }
+        val rowPh = block.associateWith { song.rowPhrases(it) }
+        val total = rowPh.values.sum()
+        if (total > K.MAX_NOTE - K.SLICE_ROOT + 1) { flash("BLOCK TOO LONG: MAX ${K.MAX_NOTE - K.SLICE_ROOT + 1} PHRASES"); return }
+        val slot = song.freeSampleSlot()
+        if (slot < 0) { flash("ALL ${K.MAX_SAMPLES} SAMPLE SLOTS USED"); return }
+        val instr = song.freeInstr()
+        if (instr < 0) { flash("NO FREE INSTRUMENTS"); return }
+        val trigger = song.freePhrase()
+        if (trigger < 0) { flash("NO FREE PHRASES"); return }
+        val freeChains = (0 until K.CHAINS).count { !song.chainUsed(it) }
+        if (freeChains < rows.size) { flash("NEED ${rows.size} FREE CHAINS"); return }
+
+        stopPlayback()
+        val stamp = java.text.SimpleDateFormat("MMddHHmmss", java.util.Locale.US).format(java.util.Date())
+        val name = (song.name.trim().ifEmpty { "SONG" } + "_T${t + 1}_" + stamp).replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val marks = IntArray(K.MAX_MARKS + 1)
+        var frames = -1
+        bouncing = true
+        flash("BOUNCING TRACK ${t + 1}...", 120000)
+        platform.background({
+            frames = audio.bounceTrack(t, block.first, slot, true, platform.samplePath(name), marks)
+        }) {
+            bouncing = false
+            if (frames <= 0) { flash("BOUNCE FAILED"); return@background }
+            song.samples[slot] = name
+            val ins = song.instruments[instr]
+            ins.reset(K.ENG_SAMPLE)
+            ins.p[K.SM_SLOT] = slot
+            ins.p[K.SM_SLICES] = 1
+            ins.name = "BNC T${t + 1}"
+            ins.marks = IntArray(minOf(marks[0], total)) { marks[1 + it] }
+            pushInstr(instr)
+            val ph = song.phrases[trigger]
+            ph.clear(); ph.note[0] = K.SLICE_ROOT; ph.inst[0] = instr
+            pushPhrase(trigger)
+            val undo = HashMap<Int, Int>()
+            var slice = 0
+            for (r in block) {
+                val n = rowPh.getValue(r)
+                if (song.song[t][r] >= 0) {
+                    val c = song.freeChain()
+                    val ch = song.chains[c]
+                    ch.clear()
+                    for (k in 0 until n) { ch.phrase[k] = trigger; ch.transp[k] = slice + k }
+                    pushChain(c)
+                    undo[r] = song.song[t][r]
+                    song.song[t][r] = c
+                    pushSongCell(r, t)
+                }
+                slice += n
+            }
+            bounceUndo = BounceUndo(t, undo)
+            setLast(Kind.INSTR, instr)
+            viewInstr = instr
+            flash("T${t + 1} BOUNCED: ${ins.marks.size} SLICES, INSTR ${HEX2[instr]}", 4000)
+        }
+    }
+
+    fun undoBounce(t: Int) {
+        val u = bounceUndo ?: return
+        if (u.track != t) return
+        for ((r, c) in u.cells) { song.song[t][r] = c; pushSongCell(r, t) }
+        bounceUndo = null
+        flash("BOUNCE UNDONE (SAMPLE KEPT)")
+    }
+
+    /** Slice boundaries (start frames) an instrument currently plays, for the editor and chop-to-phrase. */
+    fun sliceStarts(ins: Instrument, frames: Int): IntArray = when (val m = ins.p[K.SM_SLICES]) {
+        0 -> IntArray(0)
+        1 -> ins.marks
+        else -> { val n = 1 shl minOf(6, m - 1); IntArray(n) { (frames.toLong() * it / n).toInt() } }
+    }
+
+    /** Writes an instrument's slices, in time order, into new phrases + a new chain (breakbeat chopping). */
+    fun chopToPhrase(instrIdx: Int): Boolean {
+        val ins = song.instruments[instrIdx]
+        val info = IntArray(2)
+        audio.sampleInfo(ins.p[K.SM_SLOT], info)
+        val starts = sliceStarts(ins, info[0])
+        if (starts.isEmpty() || info[0] <= 0) { flash("SLICE THE SAMPLE FIRST"); return false }
+        val fps = info[1] * 60.0 / (song.globals[K.G_TEMPO] * 4.0) // frames per step
+        val steps = starts.map { Math.round(it / fps).toInt() }
+        val nPh = minOf(K.STEPS, steps.max() / K.STEPS + 1)
+        val chain = song.freeChain()
+        if (chain < 0) { flash("NO FREE CHAINS"); return false }
+        val phs = ArrayList<Int>()
+        for (k in 0 until nPh) {
+            val p = song.freePhrase()
+            if (p < 0) { flash("NO FREE PHRASES"); return false }
+            song.phrases[p].clear()
+            song.phrases[p].vol[0] = 0 // reserve so the next freePhrase() skips it
+            phs += p
+        }
+        for (p in phs) song.phrases[p].vol[0] = -1
+        for ((i, st) in steps.withIndex()) {
+            if (i > K.MAX_NOTE - K.SLICE_ROOT) break
+            val p = st / K.STEPS
+            if (p >= nPh) continue
+            val ph = song.phrases[phs[p]]
+            val s = st % K.STEPS
+            if (ph.note[s] >= 0) continue
+            ph.note[s] = K.SLICE_ROOT + i; ph.inst[s] = instrIdx
+        }
+        song.chains[chain].clear()
+        for ((k, p) in phs.withIndex()) { song.chains[chain].phrase[k] = p; pushPhrase(p) }
+        pushChain(chain)
+        setLast(Kind.CHAIN, chain)
+        viewChain = chain
+        viewPhrase = phs[0]
+        flash("CHOPPED TO CHAIN ${HEX2[chain]}: A ON SONG TO PLACE", 4000)
+        return true
+    }
+
     fun loadDemo() {
         stopPlayback()
+        freeAllSamples()
         Demo.build(song)
         resetNav()
         pushAll()
@@ -141,6 +288,8 @@ class Tracker(val audio: AudioBackend, val platform: Platform) {
 
     fun newSong() {
         stopPlayback()
+        freeAllSamples()
+        bounceUndo = null
         song.clear()
         Presets.byName("KICK").applyTo(song.instruments[0])
         Presets.byName("SNARE").applyTo(song.instruments[1])
@@ -154,9 +303,12 @@ class Tracker(val audio: AudioBackend, val platform: Platform) {
 
     fun loadText(text: String): Boolean {
         stopPlayback()
+        freeAllSamples()
+        bounceUndo = null
         val ok = song.deserialize(text)
         resetNav()
         pushAll()
+        loadSamples()
         return ok
     }
 
@@ -232,9 +384,7 @@ class Tracker(val audio: AudioBackend, val platform: Platform) {
     // ================================================================== screens
     fun switchTo(s: Screen) {
         val from = screen
-        if (s === helpScreen || s === filesScreen) {
-            if (from !== helpScreen && from !== filesScreen) overlayReturn = from
-        }
+        if (s in overlays && from !in overlays) overlayReturn = from
         selecting = false
         screen = s
         if (s in middle) lastMiddle = s
@@ -254,6 +404,7 @@ class Tracker(val audio: AudioBackend, val platform: Platform) {
                 dy > 0 -> switchTo(bottom[middleToBottom[mi]])
             }
             s === projectScreen -> if (dy > 0) switchTo(lastMiddle)
+            s === sampleScreen -> closeOverlay()
             bi >= 0 -> when {
                 dx != 0 -> switchTo(bottom[(bi + dx).coerceIn(0, bottom.size - 1)])
                 dy < 0 -> {
@@ -357,7 +508,7 @@ class Tracker(val audio: AudioBackend, val platform: Platform) {
 
     private fun onBack() {
         when {
-            screen === helpScreen || screen === filesScreen -> closeOverlay()
+            screen in overlays -> closeOverlay()
             selecting -> selecting = false
             else -> confirm("exit", "EXIT HEXTRAK") { autosave(); platform.exit() }
         }

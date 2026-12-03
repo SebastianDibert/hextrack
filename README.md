@@ -20,7 +20,7 @@ On first launch a demo song loads. Your work autosaves whenever the app is pause
 
 ## Sound
 
-**Synth engines** (one per instrument, 128 instruments):
+**Engines** (one per instrument, 128 instruments):
 
 | Engine | What it is |
 |---|---|
@@ -31,8 +31,9 @@ On first launch a demo song loads. Your work autosaves whenever the app is pause
 | WAVE  | Wavetable with 8 morphing band-limited tables (basic, PWM, vocal, digital, organ, sync, bell, fold), mod envelope, LFO, filter |
 | PLUCK | Karplus-Strong string: damping, pluck position, exciter colour, body resonance |
 | CHIP  | Game-console style voice: 4 pulse widths, 4-bit triangle and saw, long and short (metallic) noise, pitch sweep, vibrato |
+| SAMPLE | Sampler for bounced audio: one-shot / gate / loop, reverse, tune, fades, filter, and slice mode where the note picks the slice (C-4 = slice 0). Slices come from markers or from 2–64 equal splits |
 
-There are 46 presets across the engines (A+L/R on PRESET, then A to load).
+There are 46 presets across the synth engines (A+L/R on PRESET, then A to load).
 
 **Per-track channel strip** (8 tracks): insert effect (drive, bitcrush, chorus, phaser, flanger,
 filter, tremolo/autopan, ring mod) → 3-band EQ → compressor → sidechain ducker → stereo width →
@@ -40,6 +41,19 @@ volume/pan → look-ahead limiter → delay and reverb sends.
 
 **Send effects and master bus:** tempo-synced ping-pong delay that can feed the reverb, a reverb,
 master EQ, glue compressor, limiter and volume.
+
+**Bounce in place and chopping:**
+- **TRACK FX → BOUNCE → TRACK** (press A twice) renders the track's instruments for the song section
+  under the song cursor into a sample. It slices the sample at every phrase and swaps the track's chains
+  for slice triggers. Playback sounds the same: tests show under 0.5% difference against the original.
+  The synths stop using CPU, and the channel strip (insert, EQ, compressor, sidechain) stays live.
+  **UNDO** puts the old chains back.
+- **INSTRUMENT → EDITOR** on a SAMPLE instrument opens the waveform editor. L/R picks a slice, A splits it,
+  A+L/R moves a marker (snaps to zero crossings), B+A deletes one, L2/R2 zooms and Y plays the slice.
+  **AUTO** cuts 2–64 equal slices or detects transients. **TO PHRASE** writes the slices in time order into
+  a new chain, ready to rearrange for breakbeat or jungle edits.
+- Clone the bounce instrument (X+A) to chop a copy while the in-place version keeps playing.
+- Phrase FX `OFS xx` starts a slice part-way in, and `RVS 01` plays it backwards.
 
 **Sidechain:** the SIDECHAIN screen is an 8×8 matrix. Rows are destination tracks and columns are
 source tracks. Press **A** on a cell to let that source duck the track. **X+A** on a column makes
@@ -89,11 +103,12 @@ SONG  CHAIN  PHRASE  INSTRUMENT  TRACK FX
 `ARP xy` arpeggio · `SLD xx` slide/legato · `ACC` accent · `PUP/PDN xx` pitch slide ·
 `VIB xy` vibrato · `RTG xx` retrigger · `KIL xx` cut · `DLY xx` delay note · `CHA xx` probability ·
 `CUT/RES xx` filter override · `PAN xx` · `TMP xx` tempo · `DSN/RSN xx` send levels ·
-`TIM xx` timbre macro · `VSL xy` volume slide · `HOP xx` jump to step
+`TIM xx` timbre macro · `VSL xy` volume slide · `HOP xx` jump to step · `OFS xx` sample start offset · `RVS xx` reverse sample
 
 ## Files
 
 - Projects: `Android/data/com.hextrak.app/files/projects/*.htk` (plain text)
+- Bounced samples: `Android/data/com.hextrak.app/files/samples/*.wav` (32-bit float). Keep them with the project
 - WAV renders (PROJECT → RENDER): `Music/Hextrak/NAME.wav`, 16-bit stereo at the device sample rate
 
 ## Build

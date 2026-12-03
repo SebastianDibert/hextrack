@@ -231,4 +231,90 @@ JNIEXPORT jint JNICALL JFN(nRenderWav)(JNIEnv* env, jobject, jstring path, jint 
     return r;
 }
 
+// ---------------------------------------------------------------- samples
+JNIEXPORT jint JNICALL JFN(nBounceTrack)(JNIEnv* env, jobject, jint track, jint startRow, jint slot, jboolean wrapTail,
+                                         jstring path, jintArray marksOut) {
+    if (!gEngine) return -1;
+    const char* p = env->GetStringUTFChars(path, nullptr);
+    int marks[MAX_MARKS + 1];
+    int count = 0;
+    int r = gEngine->bounceTrack(track, startRow, slot, wrapTail, p, marks, MAX_MARKS, &count);
+    env->ReleaseStringUTFChars(path, p);
+    jsize len = env->GetArrayLength(marksOut);
+    if (len > 0) {
+        jint cnt = std::min(count, (int)len - 1);
+        env->SetIntArrayRegion(marksOut, 0, 1, &cnt);
+        if (cnt > 0) env->SetIntArrayRegion(marksOut, 1, cnt, marks);
+    }
+    return r;
+}
+
+JNIEXPORT jint JNICALL JFN(nLoadSample)(JNIEnv* env, jobject, jint slot, jstring path) {
+    if (!gEngine) return -1;
+    const char* p = env->GetStringUTFChars(path, nullptr);
+    int r = gEngine->loadSample(slot, p);
+    env->ReleaseStringUTFChars(path, p);
+    return r;
+}
+
+JNIEXPORT jboolean JNICALL JFN(nSaveSample)(JNIEnv* env, jobject, jint slot, jstring path) {
+    if (!gEngine) return JNI_FALSE;
+    const char* p = env->GetStringUTFChars(path, nullptr);
+    bool r = gEngine->saveSample(slot, p);
+    env->ReleaseStringUTFChars(path, p);
+    return r ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL JFN(nFreeSample)(JNIEnv*, jobject, jint slot) { if (gEngine) gEngine->freeSample(slot); }
+
+JNIEXPORT jboolean JNICALL JFN(nNormalizeSample)(JNIEnv*, jobject, jint slot) {
+    return gEngine && gEngine->normalize(slot) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL JFN(nSampleInfo)(JNIEnv* env, jobject, jint slot, jintArray out) {
+    if (!gEngine || slot < 0 || slot >= MAX_SAMPLES) return;
+    std::lock_guard<std::mutex> lk(gEngine->lock());
+    jint v[2] = {gBank.s[slot].frames, gBank.s[slot].sr};
+    env->SetIntArrayRegion(out, 0, std::min((jsize)2, env->GetArrayLength(out)), v);
+}
+
+JNIEXPORT void JNICALL JFN(nSampleOverview)(JNIEnv* env, jobject, jint slot, jint start, jint end, jfloatArray out) {
+    if (!gEngine || slot < 0 || slot >= MAX_SAMPLES) return;
+    jsize len = env->GetArrayLength(out);
+    int bins = len / 2;
+    std::vector<float> tmp((size_t)bins * 2);
+    {
+        std::lock_guard<std::mutex> lk(gEngine->lock());
+        sampleOverview(gBank.s[slot], start, end, bins, tmp.data());
+    }
+    env->SetFloatArrayRegion(out, 0, bins * 2, tmp.data());
+}
+
+JNIEXPORT jint JNICALL JFN(nDetectTransients)(JNIEnv* env, jobject, jint slot, jint sens, jintArray out) {
+    if (!gEngine || slot < 0 || slot >= MAX_SAMPLES) return 0;
+    jsize len = env->GetArrayLength(out);
+    std::vector<int> tmp((size_t)std::max(1, (int)len));
+    int n;
+    {
+        std::lock_guard<std::mutex> lk(gEngine->lock());
+        n = detectTransients(gBank.s[slot], sens, tmp.data(), (int)len);
+    }
+    if (n > 0) env->SetIntArrayRegion(out, 0, n, tmp.data());
+    return n;
+}
+
+JNIEXPORT jint JNICALL JFN(nZeroCross)(JNIEnv*, jobject, jint slot, jint frame, jint radius) {
+    if (!gEngine || slot < 0 || slot >= MAX_SAMPLES) return frame;
+    std::lock_guard<std::mutex> lk(gEngine->lock());
+    return nearestZeroCross(gBank.s[slot], frame, radius);
+}
+
+JNIEXPORT void JNICALL JFN(nSetMarks)(JNIEnv* env, jobject, jint instr, jintArray marks, jint count) {
+    if (!gEngine) return;
+    int n = std::max(0, std::min((int)count, std::min(MAX_MARKS, (int)env->GetArrayLength(marks))));
+    int tmp[MAX_MARKS];
+    if (n > 0) env->GetIntArrayRegion(marks, 0, n, tmp);
+    gEngine->setMarks(instr, tmp, n);
+}
+
 } // extern "C"

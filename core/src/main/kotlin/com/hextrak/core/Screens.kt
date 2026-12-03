@@ -652,7 +652,13 @@ class InstrumentScreen(app: Tracker) : ParamScreen(app) {
                 } else ParamItem(d, { i.p[d.idx] }, { setP(d.idx, it) })
             }
         }
-        return flow(first, groups)
+        val extra = if (eng == K.ENG_SAMPLE) listOf(listOf<Item>(
+            HeaderItem("AUDIO"),
+            ActionItem("EDITOR", { "[A]" }, "Open the sample editor: slices, chop, auto-slice") { app.switchTo(app.sampleScreen) },
+            InfoItem("FILE") { (song.samples[i.p[K.SM_SLOT].coerceIn(0, K.MAX_SAMPLES - 1)] ?: "(empty)").takeLast(7) },
+            InfoItem("SLICES") { if (i.p[K.SM_SLICES] == 1) "${i.marks.size}" else Defs.SM_SLICES[i.p[K.SM_SLICES].coerceIn(0, 7)] },
+        )) else emptyList()
+        return flow(first, groups + extra)
     }
 
     override fun bDir(dx: Int, dy: Int) { app.viewInstr = (app.viewInstr + dx * 16 + dy).coerceIn(0, K.INSTRS - 1) }
@@ -685,6 +691,12 @@ class TrackScreen(app: Tracker) : ParamScreen(app) {
         a += item(Defs.T_INS_MIX)
         a += HeaderItem("LIMITER")
         Defs.T_LIM.forEach { a += item(it) }
+        a += HeaderItem("BOUNCE")
+        a += ActionItem("TRACK", { if (app.bouncing) "..." else "[A]" },
+            "Render this track to audio for the song block at the cursor and play it back as slices (frees CPU). Press A twice") {
+            app.confirm("bounce$t", "BOUNCE TRACK ${t + 1}") { app.bounceInPlace(t) }
+        }
+        a += ActionItem("UNDO", { if (app.canUndoBounce(t)) "[A]" else "-" }, "Restore the chains replaced by the last bounce") { app.undoBounce(t) }
         val b = mutableListOf<Item>(HeaderItem("EQ"))
         Defs.T_EQ.forEach { b += item(it) }
         b += HeaderItem("COMPRESSOR")
@@ -780,7 +792,7 @@ class ProjectScreen(app: Tracker) : ParamScreen(app) {
                 if (f <= 0) "-" else "$f %.1fms".format(f * 1000f / app.audio.sampleRate())
             },
             InfoItem("CPU") { "${(app.meters[K.TRACKS * 3 + 2] * 100).toInt()}%" },
-            InfoItem("VERSION") { "1.0.1" },
+            InfoItem("VERSION") { "1.1" },
         )
         return listOf(a, b)
     }
@@ -1026,9 +1038,9 @@ class HelpScreen(app: Tracker) : Screen(app) {
         t("A, A (double)    new chain/phrase/instr")
         t("B + A            delete (empty note=OFF)")
         t("X + A            clone chain/phrase/inst")
-        t("B + D-PAD        browse chain/phrase/inst")
+        t("B + D-PAD        browse chain/phrase/ins")
         t("SELECT + D-PAD   change screen")
-        t("SELECT + B       select; then A=copy B=cut")
+        t("SELECT + B       select; A copy, B cut")
         t("SELECT + A       paste")
         t("START            play / stop")
         t("SELECT + START   play song from cursor")
@@ -1036,7 +1048,7 @@ class HelpScreen(app: Tracker) : Screen(app) {
         t("L1 / R1          previous / next track")
         t("L2 / R2          page up / down")
         t("R-STICK          edit value at cursor")
-        t("SELECT + Y       this help   BACK x2 quit")
+        t("SELECT + Y       help    BACK x2: quit")
         t("")
         h("SCREEN MAP  (SELECT + D-PAD)")
         t("             PROJECT")
@@ -1055,6 +1067,28 @@ class HelpScreen(app: Tracker) : Screen(app) {
         h("PHRASE FX COMMANDS")
         for (i in 1 until K.NUM_FX) t(Defs.FX_HELP[i].take(40))
         t("")
+        h("BOUNCE IN PLACE")
+        t("TRACK FX > BOUNCE > TRACK renders the")
+        t("track's instruments for the song block")
+        t("at the song cursor into a sample, slices")
+        t("one per phrase, and swaps its chains for")
+        t("slice triggers. Same sound, less CPU.")
+        t("The channel strip stays live. UNDO puts")
+        t("the old chains back.")
+        t("")
+        h("SAMPLER + CHOPPING")
+        t("SAMPLE instruments: in SLICES mode the")
+        t("note picks the slice (C-4 = slice 0).")
+        t("INSTRUMENT > EDITOR opens the waveform:")
+        t("L/R pick slice, A split, A+L/R move,")
+        t("B+A delete, L2/R2 zoom, Y play slice.")
+        t("AUTO: 2-64 equal slices or TRANSients.")
+        t("TO PHRASE writes the slices to a new")
+        t("chain: rearrange notes to chop breaks,")
+        t("add RTG / RVS / OFS / PUP for jungle.")
+        t("Tip: X+A on the instrument clones it, so")
+        t("you can chop a copy and keep the bounce.")
+        t("")
         h("SIDECHAIN")
         t("SIDECHAIN screen: rows are destination")
         t("tracks, columns are sources. Press A to")
@@ -1063,7 +1097,8 @@ class HelpScreen(app: Tracker) : Screen(app) {
         t("")
         h("FILES")
         t("Projects: Android/data/com.hextrak.app/")
-        t("  files/projects   WAV: Music/Hextrak")
+        t("  files/projects  samples: files/samples")
+        t("  song renders: Music/Hextrak")
         l
     }
 
@@ -1127,4 +1162,239 @@ class FilesScreen(app: Tracker) : Screen(app) {
         }
     }
     override fun hints() = "A:LOAD  B+A:DELETE  B:BACK"
+}
+
+// =====================================================================================================
+// SAMPLE EDITOR (slices / chopping)
+// =====================================================================================================
+class SampleScreen(app: Tracker) : Screen(app) {
+    override val name = "SAMPLE EDIT"
+    override val showSidePanel = false
+    private val ins get() = song.instruments[app.viewInstr]
+    private val slot get() = ins.p[K.SM_SLOT].coerceIn(0, K.MAX_SAMPLES - 1)
+    private val info = IntArray(2)
+    private var frames = 0
+    private var sr = 48000
+    private var viewStart = 0
+    private var viewLen = 1
+    private var sel = 0
+    private var focus = 0
+    private var autoSel = 3
+    private var sens = 0x80
+    private var snap = true
+    private var version = 0
+    private val bins = 160
+    private val ov = FloatArray(bins * 2)
+    private var ovKey = ""
+    private val autoOpts = arrayOf("2", "4", "8", "16", "32", "64", "TRANS")
+    private val rowNames = arrayOf("", "AUTO", "SENS", "SNAP", "MODE", "TO PHRASE", "NORMALIZE", "CLEAR")
+
+    override fun cursorKey() = "$focus,$sel"
+
+    private fun refresh() {
+        app.audio.sampleInfo(slot, info)
+        frames = info[0]
+        sr = if (info[1] > 0) info[1] else 48000
+    }
+
+    override fun onEnter(from: Screen) {
+        if (app.bouncing) return
+        refresh()
+        viewStart = 0
+        viewLen = maxOf(1, frames)
+        sel = 0
+        focus = 0
+    }
+
+    private fun bounds(): IntArray = app.sliceStarts(ins, frames).let { if (it.isEmpty()) intArrayOf(0) else it }
+    private fun sliceEnd(b: IntArray, i: Int) = if (i + 1 < b.size) b[i + 1] else frames
+
+    private fun applyMarks(m: IntArray) {
+        val clean = m.map { it.coerceIn(0, maxOf(0, frames - 1)) }.distinct().sorted().take(K.MAX_MARKS).toIntArray()
+        ins.marks = clean
+        if (ins.p[K.SM_SLICES] != 1) { ins.p[K.SM_SLICES] = 1; app.audio.setInstrParam(app.viewInstr, K.SM_SLICES, 1) }
+        app.audio.setMarks(app.viewInstr, clean)
+        sel = sel.coerceIn(0, maxOf(0, clean.size - 1))
+    }
+
+    private fun showSlice(i: Int) {
+        val b = bounds()
+        val m = b.getOrElse(i) { 0 }
+        if (m < viewStart || m >= viewStart + viewLen) viewStart = (m - viewLen / 8).coerceIn(0, maxOf(0, frames - viewLen))
+    }
+
+    override fun move(dx: Int, dy: Int) {
+        if (focus == 0) {
+            if (dy > 0) { focus = 1; return }
+            if (dx != 0) { sel = (sel + dx).coerceIn(0, bounds().size - 1); showSlice(sel) }
+        } else focus = (focus + dy).coerceIn(0, rowNames.size - 1)
+    }
+
+    override fun edit(dx: Int, dy: Int) {
+        if (frames <= 0) return
+        when (focus) {
+            0 -> {
+                val b = bounds().copyOf()
+                if (sel >= b.size) return
+                val fine = maxOf(1, viewLen / 320)
+                var v = b[sel] + dx * fine + dy * fine * 16
+                val lo = if (sel > 0) b[sel - 1] + 1 else 0
+                val hi = if (sel + 1 < b.size) b[sel + 1] - 1 else frames - 1
+                v = v.coerceIn(lo, maxOf(lo, hi))
+                if (snap && fine > 1) v = app.audio.zeroCross(slot, v, fine / 2).coerceIn(lo, maxOf(lo, hi))
+                b[sel] = v
+                applyMarks(b)
+                showSlice(sel)
+            }
+            1 -> autoSel = (autoSel + dx + dy + autoOpts.size) % autoOpts.size
+            2 -> sens = (sens + dx + dy * 16).coerceIn(0, 255)
+            3 -> snap = !snap
+            4 -> cycleMode()
+        }
+    }
+
+    private fun cycleMode() {
+        val v = (ins.p[K.SM_MODE] + 1) % 3
+        ins.p[K.SM_MODE] = v
+        app.audio.setInstrParam(app.viewInstr, K.SM_MODE, v)
+    }
+
+    override fun tapA(double: Boolean) {
+        if (frames <= 0) return
+        when (focus) {
+            0 -> { // split the selected slice in half
+                val b = bounds()
+                if (b.size >= K.MAX_MARKS) { app.flash("MAX ${K.MAX_MARKS} SLICES"); return }
+                var mid = (b[sel] + sliceEnd(b, sel)) / 2
+                if (snap) mid = app.audio.zeroCross(slot, mid, 256)
+                applyMarks(b + mid)
+                app.flash("SPLIT: ${ins.marks.size} SLICES", 900)
+            }
+            1 -> {
+                if (autoSel == autoOpts.size - 1) {
+                    val buf = IntArray(K.MAX_MARKS)
+                    val n = app.audio.detectTransients(slot, sens, buf)
+                    applyMarks(buf.copyOf(maxOf(1, n)))
+                    app.flash("FOUND ${ins.marks.size} TRANSIENTS (SENS ${HEX2[sens]})", 1500)
+                } else {
+                    val n = autoOpts[autoSel].toInt()
+                    applyMarks(IntArray(n) { (frames.toLong() * it / n).toInt() })
+                    app.flash("$n EQUAL SLICES", 1000)
+                }
+                sel = 0
+            }
+            3 -> snap = !snap
+            4 -> cycleMode()
+            5 -> app.chopToPhrase(app.viewInstr)
+            6 -> app.confirm("norm$slot", "NORMALIZE SAMPLE") {
+                if (app.audio.normalizeSample(slot)) {
+                    song.samples[slot]?.let { app.audio.saveSample(slot, app.platform.samplePath(it)) }
+                    version++
+                    app.flash("NORMALIZED")
+                }
+            }
+            7 -> app.confirm("clr${app.viewInstr}", "CLEAR SLICES") { applyMarks(intArrayOf(0)); sel = 0 }
+        }
+    }
+
+    override fun delete() {
+        if (focus != 0 || frames <= 0) return
+        val b = bounds()
+        if (b.size <= 1) return
+        applyMarks(b.filterIndexed { i, _ -> i != sel }.toIntArray())
+        sel = (sel - 1).coerceAtLeast(0)
+    }
+
+    override fun audition(on: Boolean) {
+        if (!on) { app.auditionRelease(); return }
+        val note = if (ins.p[K.SM_SLICES] == 0) K.SLICE_ROOT else K.SLICE_ROOT + sel
+        app.auditionNote(app.viewInstr, note, 0xFF, hold = true)
+    }
+
+    override fun page(d: Int) = zoom(d < 0)
+    override fun bDir(dx: Int, dy: Int) {
+        if (dy != 0) zoom(dy < 0)
+        if (dx != 0) viewStart = (viewStart + dx * viewLen / 4).coerceIn(0, maxOf(0, frames - viewLen))
+    }
+
+    private fun zoom(out: Boolean) {
+        if (frames <= 0) return
+        val center = bounds().getOrElse(sel) { 0 }
+        viewLen = (if (out) viewLen * 2 else viewLen / 2).coerceIn(minOf(frames, 64), frames)
+        viewStart = (center - viewLen / 4).coerceIn(0, maxOf(0, frames - viewLen))
+    }
+
+    private fun secs(f: Int) = "%.3fs".format(f.toDouble() / sr)
+
+    override fun draw(g: Grid) {
+        if (app.bouncing) { g.text(1, 5, "BOUNCING... PLEASE WAIT", Pal.YELLOW); return }
+        val sname = song.samples[slot] ?: "(empty)"
+        g.text(0, 1, "INSTR ${HEX2[app.viewInstr]} SLOT ${HEX2[slot]} ${sname.takeLast(22)}", Pal.TEXT)
+        if (frames <= 0) {
+            g.text(1, 5, "NO SAMPLE IN THIS SLOT", Pal.ACCENT2)
+            g.text(1, 7, "Bounce a track (TRACK FX > BOUNCE)", Pal.DIM)
+            g.text(1, 8, "or set SLOT to a bounced sample.", Pal.DIM)
+            return
+        }
+        val b = bounds()
+        sel = sel.coerceIn(0, b.size - 1)
+        val top = 3f; val h = 10f; val mid = top + h / 2
+        fun fx(f: Int) = (f - viewStart).toFloat() / viewLen * 40f
+        g.rect(0f, top, 40f, h, Pal.PANEL)
+        // selected slice
+        val sx0 = fx(b[sel]).coerceIn(0f, 40f); val sx1 = fx(sliceEnd(b, sel)).coerceIn(0f, 40f)
+        if (sx1 > sx0) g.rect(sx0, top, sx1 - sx0, h, Pal.SEL_BG)
+        g.rect(0f, mid - 0.02f, 40f, 0.04f, Pal.FAINT)
+        val key = "$slot:$viewStart:$viewLen:$version:$frames"
+        if (key != ovKey) { app.audio.sampleOverview(slot, viewStart, viewStart + viewLen, ov); ovKey = key }
+        for (i in 0 until bins) {
+            val mn = ov[i * 2].coerceIn(-1f, 1f); val mx = ov[i * 2 + 1].coerceIn(-1f, 1f)
+            val y0 = mid - mx * (h / 2 - 0.2f)
+            val hh = maxOf(0.05f, (mx - mn) * (h / 2 - 0.2f))
+            g.rect(i * 0.25f, y0, 0.2f, hh, Pal.ACCENT)
+        }
+        var lastLabel = -3
+        for ((i, m) in b.withIndex()) {
+            val x = fx(m)
+            if (x < 0f || x >= 40f) continue
+            g.rect(x, top, if (i == sel) 0.15f else 0.08f, h, if (i == sel) Pal.YELLOW else Pal.DIM)
+            val xi = x.toInt()
+            if (xi - lastLabel >= 3 || i == sel) { g.text(xi, 2, HEX2[i], if (i == sel) Pal.YELLOW else Pal.DIM); lastLabel = xi }
+        }
+        // whole-sample strip with view window
+        g.rect(0f, 13.4f, 40f, 0.3f, Pal.FAINT)
+        g.rect(viewStart.toFloat() / frames * 40f, 13.4f, maxOf(0.2f, viewLen.toFloat() / frames * 40f), 0.3f, Pal.BLUE)
+        val zoom = maxOf(1, frames / maxOf(1, viewLen))
+        g.text(0, 14, "SLICE ${HEX2[sel]}/${HEX2[b.size]}  AT ${secs(b[sel])}  LEN ${secs(sliceEnd(b, sel) - b[sel])}", Pal.TEXT)
+        g.text(0, 15, "TOTAL ${secs(frames)}  ZOOM x$zoom  MODE ${Defs.SM_MODES[ins.p[K.SM_MODE].coerceIn(0, 2)]}", Pal.DIM)
+        // action rows
+        for (r in 1 until rowNames.size) {
+            val y = 16 + r
+            val isCur = focus == r
+            g.text(0, y, rowNames[r], if (isCur) Pal.ACCENT else Pal.TEXT)
+            val v = when (r) {
+                1 -> autoOpts[autoSel]
+                2 -> HEX2[sens]
+                3 -> if (snap) "ON" else "OFF"
+                4 -> Defs.SM_MODES[ins.p[K.SM_MODE].coerceIn(0, 2)]
+                else -> "[A]"
+            }
+            val (f, bg) = cellColors(isCur, false, if (r <= 4) Pal.YELLOW else Pal.BLUE, 0)
+            g.text(11, y, v, f, bg)
+        }
+        if (focus == 0) g.text(0, 16, ">", Pal.ACCENT) else g.text(0, 16, " ", Pal.DIM)
+    }
+
+    override fun info(): String = when (focus) {
+        0 -> "L/R: pick slice  A: split  A+L/R: move marker  B+A: delete  L2/R2: zoom  B+L/R: scroll"
+        1 -> "A+L/R: equal slices or TRANS(ients), A: apply (replaces markers)"
+        2 -> "Transient sensitivity: higher finds more hits"
+        3 -> "Snap markers to zero crossings (avoids clicks)"
+        4 -> "ONESHOT: whole slice, GATE: stops at note off, LOOP"
+        5 -> "Write the slices in time order to a new chain, ready to rearrange"
+        6 -> "Scale the sample to full level (affects every user of it)"
+        else -> "Remove all markers"
+    }
+
+    override fun hints() = "Y:PLAY SLICE  SEL+PAD/BACK:CLOSE"
 }

@@ -8,7 +8,8 @@ add_library(hextrak SHARED
         jni_bridge.cpp
         engine.cpp
         voice.cpp
-        dsp.cpp)
+        dsp.cpp
+        samples.cpp)
 
 target_compile_options(hextrak PRIVATE -O3 -ffast-math -Wall -Wno-unused-parameter)
 target_link_libraries(hextrak aaudio log)

@@ -17,6 +17,20 @@ interface AudioBackend {
     fun getScope(out: FloatArray)
     fun bufferFrames(): Int = 0
     fun sampleRate(): Int = 48000
+
+    // ---- samples
+    /** Renders a track's instruments for the song block starting at startRow into sample slot; marksOut[0] = count, then frames. */
+    fun bounceTrack(track: Int, startRow: Int, slot: Int, wrapTail: Boolean, path: String, marksOut: IntArray): Int = -1
+    fun loadSample(slot: Int, path: String): Int = -1
+    fun saveSample(slot: Int, path: String): Boolean = false
+    fun freeSample(slot: Int) {}
+    fun normalizeSample(slot: Int): Boolean = false
+    /** out[0] = frames, out[1] = sample rate */
+    fun sampleInfo(slot: Int, out: IntArray) { out.fill(0) }
+    fun sampleOverview(slot: Int, start: Int, end: Int, out: FloatArray) { out.fill(0f) }
+    fun detectTransients(slot: Int, sens: Int, out: IntArray): Int = 0
+    fun zeroCross(slot: Int, frame: Int, radius: Int): Int = frame
+    fun setMarks(instr: Int, marks: IntArray) {}
 }
 
 /** JNI binding to the native engine (libhextrak.so on Android, libhextrak_host.so for host tests). */
@@ -46,6 +60,17 @@ object NativeAudio : AudioBackend {
     override fun getScope(out: FloatArray) = nGetScope(out)
     override fun bufferFrames(): Int = nBufferFrames()
     override fun sampleRate(): Int = sr
+    override fun bounceTrack(track: Int, startRow: Int, slot: Int, wrapTail: Boolean, path: String, marksOut: IntArray) =
+        nBounceTrack(track, startRow, slot, wrapTail, path, marksOut)
+    override fun loadSample(slot: Int, path: String) = nLoadSample(slot, path)
+    override fun saveSample(slot: Int, path: String) = nSaveSample(slot, path)
+    override fun freeSample(slot: Int) = nFreeSample(slot)
+    override fun normalizeSample(slot: Int) = nNormalizeSample(slot)
+    override fun sampleInfo(slot: Int, out: IntArray) = nSampleInfo(slot, out)
+    override fun sampleOverview(slot: Int, start: Int, end: Int, out: FloatArray) = nSampleOverview(slot, start, end, out)
+    override fun detectTransients(slot: Int, sens: Int, out: IntArray) = nDetectTransients(slot, sens, out)
+    override fun zeroCross(slot: Int, frame: Int, radius: Int) = nZeroCross(slot, frame, radius)
+    override fun setMarks(instr: Int, marks: IntArray) = nSetMarks(instr, marks, marks.size)
 
     @JvmStatic private external fun nInit(realtime: Boolean, sampleRate: Int): Int
     @JvmStatic private external fun nSetRunning(run: Boolean)
@@ -66,6 +91,16 @@ object NativeAudio : AudioBackend {
     @JvmStatic private external fun nGetScope(out: FloatArray)
     @JvmStatic private external fun nRenderWav(path: String, maxSeconds: Int): Int
     @JvmStatic private external fun nProcess(frames: Int)
+    @JvmStatic private external fun nBounceTrack(track: Int, startRow: Int, slot: Int, wrapTail: Boolean, path: String, marksOut: IntArray): Int
+    @JvmStatic private external fun nLoadSample(slot: Int, path: String): Int
+    @JvmStatic private external fun nSaveSample(slot: Int, path: String): Boolean
+    @JvmStatic private external fun nFreeSample(slot: Int)
+    @JvmStatic private external fun nNormalizeSample(slot: Int): Boolean
+    @JvmStatic private external fun nSampleInfo(slot: Int, out: IntArray)
+    @JvmStatic private external fun nSampleOverview(slot: Int, start: Int, end: Int, out: FloatArray)
+    @JvmStatic private external fun nDetectTransients(slot: Int, sens: Int, out: IntArray): Int
+    @JvmStatic private external fun nZeroCross(slot: Int, frame: Int, radius: Int): Int
+    @JvmStatic private external fun nSetMarks(instr: Int, marks: IntArray, count: Int)
 }
 
 /** Silent backend for UI tests. */
@@ -95,4 +130,8 @@ interface Platform {
     /** Render the song to a WAV in the background; call onDone with a status message on the UI thread. */
     fun renderWav(name: String, onDone: (String) -> Unit)
     fun exit()
+    /** Absolute path of a sample WAV (name without extension) in the sample folder. */
+    fun samplePath(name: String): String
+    /** Run work off the UI thread, then done on the UI thread. */
+    fun background(work: () -> Unit, done: () -> Unit)
 }

@@ -22,6 +22,9 @@ class MemPlatform : Platform {
     override fun deleteProject(name: String) = files.remove(name) != null
     override fun renderWav(name: String, onDone: (String) -> Unit) { onDone("RENDERED $name") }
     override fun exit() {}
+    val sampleDir = File(System.getProperty("hextrak.out") ?: "build/host", "samples").also { it.mkdirs() }
+    override fun samplePath(name: String) = File(sampleDir, "$name.wav").absolutePath
+    override fun background(work: () -> Unit, done: () -> Unit) { work(); done() }
 }
 
 object Shots {
