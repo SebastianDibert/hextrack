@@ -9,6 +9,8 @@ a song → chain → phrase workflow, hex values, and every function on the buil
 The UI is a 40×30 character grid. On the RG477M's 1280×960 panel each cell is exactly
 32×32 px. On other screens it scales to the largest whole-pixel size and is centred.
 
+The full user manual is in [docs/Hextrak-Manual.pdf](docs/Hextrak-Manual.pdf).
+
 ## Install
 
 ```bash
