@@ -25,6 +25,19 @@ class MemPlatform : Platform {
     val sampleDir = File(System.getProperty("hextrak.out") ?: "build/host", "samples").also { it.mkdirs() }
     override fun samplePath(name: String) = File(sampleDir, "$name.wav").absolutePath
     override fun background(work: () -> Unit, done: () -> Unit) { work(); done() }
+    var importRoot = File(System.getProperty("hextrak.out") ?: "build/host", "import").also { it.mkdirs() }
+    override fun browseAudio(dirId: String?): List<AudioEntry> {
+        val d = if (dirId == null) importRoot else File(dirId)
+        val (dirs, files) = (d.listFiles() ?: emptyArray()).sortedBy { it.name }.partition { it.isDirectory }
+        return dirs.map { AudioEntry(it.name, it.absolutePath, true) } +
+            files.filter { it.extension.lowercase() in setOf("wav", "mp3", "flac") }.map { AudioEntry(it.name, it.absolutePath, false, 0, it.length()) }
+    }
+    override fun importAudio(entry: AudioEntry, outPath: String): String? {
+        if (!entry.name.lowercase().endsWith(".wav")) return "UNSUPPORTED FILE" // host has no decoders
+        File(entry.id).copyTo(File(outPath), overwrite = true)
+        return null
+    }
+    override fun previewPath() = File(sampleDir, "preview.wav").absolutePath
 }
 
 object Shots {

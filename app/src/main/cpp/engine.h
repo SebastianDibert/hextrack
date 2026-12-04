@@ -72,6 +72,10 @@ public:
     void freeSample(int slot);
     bool normalize(int slot);
     void setMarks(int instr, const int* m, int count);
+    // file browser preview: plays a WAV straight to the master bus
+    int startPreview(const char* path);
+    void stopPreview() { previewOn.store(false); }
+    bool previewing() const { return previewOn.load(); }
     std::mutex& lock() { return renderMutex; }
 
     void push(const Cmd& c);
@@ -153,6 +157,9 @@ private:
     long captureEnd = -1;            // frame where the bounced block ended
     int* bMarks = nullptr;           // phrase boundaries recorded during a bounce
     int bMarkMax = 0, bMarkN = 0;
+    Sample preview;
+    std::atomic<bool> previewOn{false};
+    double previewPos = 0;
 };
 
 Engine* engineInstance();

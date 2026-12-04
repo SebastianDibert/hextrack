@@ -52,6 +52,12 @@ master EQ, glue compressor, limiter and volume.
   A+L/R moves a marker (snaps to zero crossings), B+A deletes one, L2/R2 zooms and Y plays the slice.
   **AUTO** cuts 2–64 equal slices or detects transients. **TO PHRASE** writes the slices in time order into
   a new chain, ready to rearrange for breakbeat or jungle edits.
+- **Import samples:** use **PROJECT → IMPORT** for a new SAMPLE instrument, or **INSTRUMENT → IMPORT** on a SAMPLE
+  instrument to replace its sound. The gamepad browser lists the device's Music, Download and SD-card folders,
+  plus `Android/data/com.hextrak.app/files/import/`. Shared folders need audio access, which the browser
+  asks for once. WAV files (8/16/24/32-bit or float, any sample rate) are copied as they are. MP3, FLAC,
+  OGG, M4A and AIFF are decoded with Android's decoders, up to 5 minutes per file. Hold Y to preview.
+  Imported files are copied into the project's samples folder.
 - Clone the bounce instrument (X+A) to chop a copy while the in-place version keeps playing.
 - Phrase FX `OFS xx` starts a slice part-way in, and `RVS 01` plays it backwards.
 

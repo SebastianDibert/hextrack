@@ -317,4 +317,16 @@ JNIEXPORT void JNICALL JFN(nSetMarks)(JNIEnv* env, jobject, jint instr, jintArra
     gEngine->setMarks(instr, tmp, n);
 }
 
+JNIEXPORT jint JNICALL JFN(nPreviewStart)(JNIEnv* env, jobject, jstring path) {
+    if (!gEngine) return -1;
+    const char* p = env->GetStringUTFChars(path, nullptr);
+    int r = gEngine->startPreview(p);
+    env->ReleaseStringUTFChars(path, p);
+    return r;
+}
+
+JNIEXPORT void JNICALL JFN(nPreviewStop)(JNIEnv*, jobject) { if (gEngine) gEngine->stopPreview(); }
+
+JNIEXPORT jboolean JNICALL JFN(nPreviewing)(JNIEnv*, jobject) { return gEngine && gEngine->previewing() ? JNI_TRUE : JNI_FALSE; }
+
 } // extern "C"

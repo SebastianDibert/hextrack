@@ -75,6 +75,15 @@ class MainActivity : Activity() {
         NativeAudio.setRunning(false)
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != AndroidPlatform.PERM_REQUEST) return
+        val granted = grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!granted) tracker.flash("ACCESS DENIED: ALLOW IN ANDROID SETTINGS", 4000)
+        tracker.onPermissionResult()
+        hideSystemUi()
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) hideSystemUi()

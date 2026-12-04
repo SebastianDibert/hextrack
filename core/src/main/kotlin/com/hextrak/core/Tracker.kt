@@ -41,7 +41,8 @@ class Tracker(val audio: AudioBackend, val platform: Platform) {
     val helpScreen = HelpScreen(this)
     val filesScreen = FilesScreen(this)
     val sampleScreen = SampleScreen(this)
-    private val overlays get() = listOf(helpScreen, filesScreen, sampleScreen)
+    val browserScreen = SampleBrowserScreen(this)
+    private val overlays get() = listOf(helpScreen, filesScreen, sampleScreen, browserScreen)
 
     val middle: List<Screen> = listOf(songScreen, chainScreen, phraseScreen, instrScreen, trackScreen)
     val bottom: List<Screen> = listOf(mixerScreen, effectsScreen, sidechainScreen)
@@ -223,6 +224,82 @@ class Tracker(val audio: AudioBackend, val platform: Platform) {
         }
     }
 
+    // ---- sample import
+    var importing = false
+        private set
+    private val previewToken = java.util.concurrent.atomic.AtomicInteger()
+
+    /** Import an audio file into instrument `target` (a SAMPLE instrument), or into a new instrument when target < 0. */
+    fun importSample(e: AudioEntry, target: Int) {
+        if (importing || bouncing) return
+        val instr = if (target >= 0) target else song.freeInstr()
+        if (instr < 0) { flash("NO FREE INSTRUMENTS"); return }
+        val ins = song.instruments[instr]
+        // reuse the target's slot when no other instrument plays that sample
+        val cur = ins.p[K.SM_SLOT].coerceIn(0, K.MAX_SAMPLES - 1)
+        val reuse = target >= 0 && ins.engine == K.ENG_SAMPLE && song.samples[cur] != null &&
+            song.instruments.withIndex().none { (i, o) -> i != instr && o.engine == K.ENG_SAMPLE && o.p[K.SM_SLOT] == cur }
+        val slot = if (reuse) cur else song.freeSampleSlot()
+        if (slot < 0) { flash("ALL ${K.MAX_SAMPLES} SAMPLE SLOTS USED"); return }
+        val base = e.name.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_-]"), "_").take(24).ifEmpty { "SAMPLE" }
+        var name = base
+        var k = 2
+        while (song.samples.contains(name) || java.io.File(platform.samplePath(name)).exists()) name = "${base}_${k++}"
+        val path = platform.samplePath(name)
+        stopPreview()
+        stopPlayback()
+        importing = true
+        flash("IMPORTING ${e.name.take(28)}...", 120000)
+        var err: String? = null
+        var frames = 0
+        platform.background({
+            err = try { platform.importAudio(e, path) } catch (x: Exception) { "IMPORT FAILED" }
+            if (err == null) {
+                frames = audio.loadSample(slot, path)
+                if (frames <= 0) err = "UNSUPPORTED OR EMPTY FILE"
+            }
+        }) {
+            importing = false
+            if (err != null) { java.io.File(path).delete(); flash(err!!.take(40), 4000); return@background }
+            song.samples[slot] = name
+            if (ins.engine != K.ENG_SAMPLE) ins.reset(K.ENG_SAMPLE)
+            ins.p[K.SM_SLOT] = slot
+            ins.p[K.SM_SLICES] = 0
+            ins.p[K.SM_START] = 0
+            ins.p[K.SM_END] = 0xFF
+            ins.marks = IntArray(0)
+            ins.name = base.uppercase().take(8)
+            pushInstr(instr)
+            viewInstr = instr
+            setLast(Kind.INSTR, instr)
+            val info = IntArray(2)
+            audio.sampleInfo(slot, info)
+            val secs = if (info[1] > 0) info[0].toFloat() / info[1] else 0f
+            switchTo(instrScreen)
+            flash("IMPORTED -> INSTR ${HEX2[instr]} (%.1fs)".format(secs), 3000)
+        }
+    }
+
+    /** Decode the file to a scratch WAV and play it on the master bus (while Y is held in the browser). */
+    fun previewEntry(e: AudioEntry) {
+        if (e.isDir || importing) return
+        val tok = previewToken.incrementAndGet()
+        val path = platform.previewPath()
+        var ok = false
+        platform.background({
+            ok = try { platform.importAudio(e, path) == null } catch (x: Exception) { false }
+            if (ok && previewToken.get() == tok) audio.previewStart(path)
+        }) { if (!ok) flash("CANNOT PREVIEW THIS FILE", 1500) }
+    }
+
+    fun stopPreview() {
+        previewToken.incrementAndGet()
+        audio.previewStop()
+    }
+
+    /** Called by the platform after the user answered the storage permission dialog. */
+    fun onPermissionResult() { if (screen === browserScreen) browserScreen.reload() }
+
     fun undoBounce(t: Int) {
         val u = bounceUndo ?: return
         if (u.track != t) return
@@ -384,6 +461,7 @@ class Tracker(val audio: AudioBackend, val platform: Platform) {
     // ================================================================== screens
     fun switchTo(s: Screen) {
         val from = screen
+        if (from === browserScreen && s !== browserScreen) stopPreview()
         if (s in overlays && from !in overlays) overlayReturn = from
         selecting = false
         screen = s

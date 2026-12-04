@@ -31,6 +31,9 @@ interface AudioBackend {
     fun detectTransients(slot: Int, sens: Int, out: IntArray): Int = 0
     fun zeroCross(slot: Int, frame: Int, radius: Int): Int = frame
     fun setMarks(instr: Int, marks: IntArray) {}
+    /** Play a WAV file straight to the master bus (file browser preview). */
+    fun previewStart(path: String): Int = -1
+    fun previewStop() {}
 }
 
 /** JNI binding to the native engine (libhextrak.so on Android, libhextrak_host.so for host tests). */
@@ -71,6 +74,8 @@ object NativeAudio : AudioBackend {
     override fun detectTransients(slot: Int, sens: Int, out: IntArray) = nDetectTransients(slot, sens, out)
     override fun zeroCross(slot: Int, frame: Int, radius: Int) = nZeroCross(slot, frame, radius)
     override fun setMarks(instr: Int, marks: IntArray) = nSetMarks(instr, marks, marks.size)
+    override fun previewStart(path: String) = nPreviewStart(path)
+    override fun previewStop() = nPreviewStop()
 
     @JvmStatic private external fun nInit(realtime: Boolean, sampleRate: Int): Int
     @JvmStatic private external fun nSetRunning(run: Boolean)
@@ -101,6 +106,8 @@ object NativeAudio : AudioBackend {
     @JvmStatic private external fun nDetectTransients(slot: Int, sens: Int, out: IntArray): Int
     @JvmStatic private external fun nZeroCross(slot: Int, frame: Int, radius: Int): Int
     @JvmStatic private external fun nSetMarks(instr: Int, marks: IntArray, count: Int)
+    @JvmStatic private external fun nPreviewStart(path: String): Int
+    @JvmStatic private external fun nPreviewStop()
 }
 
 /** Silent backend for UI tests. */
@@ -121,6 +128,9 @@ class NullAudio : AudioBackend {
     override fun getScope(out: FloatArray) {}
 }
 
+/** An entry in the audio file browser. [id] is opaque to the core; "perm" means "ask for storage access". */
+class AudioEntry(val name: String, val id: String, val isDir: Boolean, val durationMs: Long = 0, val sizeBytes: Long = 0)
+
 /** Platform services (file storage, rendering, exit). */
 interface Platform {
     fun listProjects(): List<String>
@@ -134,4 +144,13 @@ interface Platform {
     fun samplePath(name: String): String
     /** Run work off the UI thread, then done on the UI thread. */
     fun background(work: () -> Unit, done: () -> Unit)
+
+    // ---- sample import
+    /** Folders and audio files under dirId (null = top level). */
+    fun browseAudio(dirId: String?): List<AudioEntry>
+    fun requestAudioPermission() {}
+    /** Decode/copy an audio file to a WAV at outPath (runs off the UI thread). Returns null on success, else a short error. */
+    fun importAudio(entry: AudioEntry, outPath: String): String?
+    /** Scratch file used for browser previews. */
+    fun previewPath(): String
 }

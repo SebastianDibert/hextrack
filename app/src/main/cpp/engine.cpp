@@ -513,6 +513,20 @@ void Engine::processBlock(float* out, int n) {
     rret *= rret * 2.0f;
     for (int i = 0; i < n; i++) { mixL[i] += tmpL[i] * rret; mixR[i] += tmpR[i] * rret; }
 
+    // browser preview (before the master bus so master volume applies)
+    if (previewOn.load(std::memory_order_relaxed) && preview.frames > 1) {
+        double rate = (double)preview.sr / sr;
+        const float* d = preview.data.data();
+        for (int i = 0; i < n; i++) {
+            int i0 = (int)previewPos;
+            if (i0 >= preview.frames - 1) { previewOn.store(false); break; }
+            float t = (float)(previewPos - i0);
+            mixL[i] += (d[i0 * 2] + (d[i0 * 2 + 2] - d[i0 * 2]) * t) * 0.8f;
+            mixR[i] += (d[i0 * 2 + 1] + (d[i0 * 2 + 3] - d[i0 * 2 + 1]) * t) * 0.8f;
+            previewPos += rate;
+        }
+    }
+
     // 4) master bus (DC blocker first: kick transients etc. are asymmetric)
     for (int i = 0; i < n; i++) {
         float l = mixL[i], r = mixR[i];
@@ -770,6 +784,22 @@ void Engine::setMarks(int instr, const int* m, int count) {
     gBank.markCount[instr] = 0;
     for (int i = 0; i < count; i++) gBank.marks[instr][i] = m[i];
     gBank.markCount[instr] = count;
+}
+
+int Engine::startPreview(const char* path) {
+    Sample tmp;
+    if (!loadWav(path, tmp)) return -1;
+    previewOn.store(false);
+    int frames = tmp.frames;
+    {
+        std::lock_guard<std::mutex> lk(renderMutex);
+        preview.data.swap(tmp.data);
+        preview.frames = frames;
+        preview.sr = tmp.sr;
+        previewPos = 0;
+    }
+    previewOn.store(true);
+    return frames;
 }
 
 } // namespace ht

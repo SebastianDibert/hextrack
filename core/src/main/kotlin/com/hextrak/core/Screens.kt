@@ -655,6 +655,7 @@ class InstrumentScreen(app: Tracker) : ParamScreen(app) {
         val extra = if (eng == K.ENG_SAMPLE) listOf(listOf<Item>(
             HeaderItem("AUDIO"),
             ActionItem("EDITOR", { "[A]" }, "Open the sample editor: slices, chop, auto-slice") { app.switchTo(app.sampleScreen) },
+            ActionItem("IMPORT", { "[A]" }, "Load a WAV/MP3/FLAC/OGG file into this instrument") { app.browserScreen.open(app.viewInstr) },
             InfoItem("FILE") { (song.samples[i.p[K.SM_SLOT].coerceIn(0, K.MAX_SAMPLES - 1)] ?: "(empty)").takeLast(7) },
             InfoItem("SLICES") { if (i.p[K.SM_SLICES] == 1) "${i.marks.size}" else Defs.SM_SLICES[i.p[K.SM_SLICES].coerceIn(0, 7)] },
         )) else emptyList()
@@ -769,6 +770,7 @@ class ProjectScreen(app: Tracker) : ParamScreen(app) {
             ActionItem("DEMO", { "[A]" }, "Load the demo song (press A twice)") {
                 app.confirm("demo", "LOAD DEMO") { app.autosave(); app.loadDemo(); app.flash("DEMO LOADED") }
             },
+            ActionItem("IMPORT", { "[A]" }, "Import an audio file as a new SAMPLE instrument") { app.browserScreen.open(-1) },
             ActionItem("RENDER", { "WAV" }, "Render the song to Music/Hextrak/NAME.wav") {
                 app.stopPlayback()
                 app.flash("RENDERING...", 60000)
@@ -792,7 +794,7 @@ class ProjectScreen(app: Tracker) : ParamScreen(app) {
                 if (f <= 0) "-" else "$f %.1fms".format(f * 1000f / app.audio.sampleRate())
             },
             InfoItem("CPU") { "${(app.meters[K.TRACKS * 3 + 2] * 100).toInt()}%" },
-            InfoItem("VERSION") { "1.1" },
+            InfoItem("VERSION") { "1.2" },
         )
         return listOf(a, b)
     }
@@ -1075,6 +1077,14 @@ class HelpScreen(app: Tracker) : Screen(app) {
         t("slice triggers. Same sound, less CPU.")
         t("The channel strip stays live. UNDO puts")
         t("the old chains back.")
+        t("")
+        h("IMPORT SAMPLES")
+        t("PROJECT > IMPORT: new SAMPLE instrument")
+        t("INSTRUMENT > IMPORT: replace its sample")
+        t("Browse Music, Download, SD card folders")
+        t("(allow access once) or the Hextrak")
+        t("import folder. WAV, MP3, FLAC, OGG, M4A.")
+        t("A: open/import  Y (hold): preview  B: up")
         t("")
         h("SAMPLER + CHOPPING")
         t("SAMPLE instruments: in SLICES mode the")
@@ -1397,4 +1407,116 @@ class SampleScreen(app: Tracker) : Screen(app) {
     }
 
     override fun hints() = "Y:PLAY SLICE  SEL+PAD/BACK:CLOSE"
+}
+
+// =====================================================================================================
+// SAMPLE BROWSER (import audio files)
+// =====================================================================================================
+class SampleBrowserScreen(app: Tracker) : Screen(app) {
+    override val name = "IMPORT"
+    override val showSidePanel = false
+    private var target = -1
+    private val stack = ArrayList<Pair<String?, String>>() // dir id, label
+    private val selStack = ArrayList<Int>()
+    private var entries: List<AudioEntry> = emptyList()
+    private var sel = 0
+    private var top = 0
+    private val vis = 22
+
+    fun open(targetInstr: Int) {
+        target = targetInstr
+        app.switchTo(this)
+    }
+
+    override fun cursorKey() = "$sel"
+
+    override fun onEnter(from: Screen) {
+        if (stack.isEmpty()) stack.add(null to "")
+        reload()
+    }
+
+    fun reload() {
+        entries = try { app.platform.browseAudio(stack.last().first) } catch (e: Exception) { emptyList() }
+        sel = sel.coerceIn(0, maxOf(0, entries.size - 1))
+    }
+
+    override fun move(dx: Int, dy: Int) {
+        if (entries.isEmpty()) return
+        val old = sel
+        sel = (sel + dy + dx * 10).coerceIn(0, entries.size - 1)
+        if (sel != old && app.isHeld(Btn.Y)) { app.stopPreview(); entries.getOrNull(sel)?.let { if (!it.isDir) app.previewEntry(it) } }
+    }
+
+    override fun page(d: Int) = move(0, d * 20)
+
+    override fun tapA(double: Boolean) {
+        val e = entries.getOrNull(sel) ?: return
+        when {
+            e.id == "perm" -> app.platform.requestAudioPermission()
+            e.isDir -> { stack.add(e.id to e.name); selStack.add(sel); sel = 0; top = 0; reload() }
+            else -> app.importSample(e, target)
+        }
+    }
+
+    override fun tapB() {
+        app.stopPreview()
+        if (stack.size > 1) {
+            stack.removeAt(stack.size - 1)
+            sel = if (selStack.isNotEmpty()) selStack.removeAt(selStack.size - 1) else 0
+            reload()
+        } else app.closeOverlay()
+    }
+
+    override fun audition(on: Boolean) {
+        if (!on) { app.stopPreview(); return }
+        entries.getOrNull(sel)?.let { if (!it.isDir && it.id != "perm") app.previewEntry(it) }
+    }
+
+    private fun dur(ms: Long): String = when {
+        ms <= 0 -> ""
+        ms < 60000 -> "%.1fs".format(ms / 1000f)
+        else -> "%d:%02d".format(ms / 60000, (ms / 1000) % 60)
+    }
+
+    override fun draw(g: Grid) {
+        val dest = if (target >= 0) "INTO INSTR ${HEX2[target]}" else "AS NEW INSTRUMENT"
+        g.text(0, 1, "IMPORT SAMPLE $dest", Pal.TEXT)
+        val path = "/" + stack.drop(1).joinToString("/") { it.second }
+        g.text(0, 2, path.takeLast(40), Pal.DIM)
+        if (app.importing) { g.text(1, 5, "IMPORTING... PLEASE WAIT", Pal.YELLOW); return }
+        if (entries.isEmpty()) {
+            g.text(1, 5, "No folders or audio files here.", Pal.DIM)
+            g.text(1, 7, "Copy WAV/MP3/FLAC files to the device", Pal.DIM)
+            g.text(1, 8, "(e.g. Music or Download) and come back.", Pal.DIM)
+            return
+        }
+        if (sel < top) top = sel
+        if (sel >= top + vis) top = sel - vis + 1
+        for (i in 0 until vis) {
+            val e = entries.getOrNull(top + i) ?: break
+            val y = 3 + i
+            val isSel = top + i == sel
+            val label = when {
+                e.id == "perm" -> "> ${e.name}"
+                e.isDir -> "[${e.name}]"
+                else -> e.name
+            }
+            val fg = when { e.id == "perm" -> Pal.YELLOW; e.isDir -> Pal.BLUE; else -> Pal.TEXT }
+            val (f, b) = cellColors(isSel, false, fg, 0)
+            g.text(0, y, label.take(33).padEnd(if (isSel) 40 else 0), f, b)
+            if (!e.isDir) { val d = dur(e.durationMs); g.text(40 - d.length, y, d, if (isSel) Pal.CURSOR_FG else Pal.DIM, if (isSel) Pal.CURSOR_BG else 0) }
+        }
+        if (entries.size > vis) g.text(34, 2, "%3d/%d".format(sel + 1, entries.size).takeLast(6), Pal.DIM)
+    }
+
+    override fun info(): String {
+        val e = entries.getOrNull(sel) ?: return "B: back"
+        return when {
+            e.id == "perm" -> "A: allow access to your music / audio files"
+            e.isDir -> "A: open folder  B: up  L2/R2: page"
+            else -> "A: import  Y (hold): preview  B: up"
+        }
+    }
+
+    override fun hints() = "A:OPEN/IMPORT  Y:PREVIEW  B:UP"
 }
